@@ -13,3 +13,7 @@ Deployable reference infrastructure templates for Sovereign AI deployments. Each
 - **Open weight models on public cloud (Azure)** — A pinned open-weight model (`gpt-oss-20b`, Nemotron 3.5 Lightning 30B, Muse Glimmer 30B, or Gemma 4 31B) on dedicated accelerators in Microsoft Foundry managed compute behind an AI Gateway, with cost-aware portal selection and stop-billing cleanup. See [open-weight-models-public-cloud/azure/README.md](open-weight-models-public-cloud/azure/README.md).
 
 These templates contain no secrets. Credentials are created inside your subscription at deploy time.
+
+## License
+
+This repository is licensed under the [MIT License](LICENSE).
