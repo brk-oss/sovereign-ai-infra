@@ -10,3 +10,7 @@ briefing. Each folder is one deployment variant on one cloud.
 
 These templates contain no secrets. Credentials are created inside your subscription
 at deploy time.
+
+## License
+
+This repository is licensed under the [MIT License](LICENSE).
