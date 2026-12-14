@@ -49,36 +49,11 @@ passes `/providers/microsoft/v1/systemone` through to Foundry unchanged.
 
 ## Use the deployment
 
-Azure has no redirect after a deployment, so the template gives you two landing pages:
-
-- **Start here workbook** (the `startHere` output). It is in the resource group's resource
-  list and under its **Workbooks** menu. It lists the models you can call, read live from
-  the gateway, and charts tokens, calls and failures from Application Insights. Its buttons
-  open the next-steps page, the gateway's access control, traces, cost analysis, Foundry and
-  the AI Gateway portal.
-- **Next-steps page** (the `nextStepsUrl` output). It has ready-to-run calls for every model
-  and links for this deployment.
-
-If you start from the Deploy to Azure button on the Sovereign AI briefing site, the site
-follows the deployment and opens the next-steps page when it finishes. Its **Your
-deployments** page lists the deployments you started.
-
-### Deployment status reports
-
-To make that work, the template reports to the briefing site twice: when the deployment
-starts and when everything else has finished. Azure fetches the `reportUrl` as an empty
-linked template, so no extension or script runs in your subscription. Each report sends
-the tenant, subscription, resource group and deployment names, the deployer's Entra
-object ID and, at the end, the next-steps values (gateway URL, model names and resource
-IDs). No keys or secrets are sent. The site shows each person only the deployments whose
-object ID matches their own sign-in.
-
-Reports are sent only when you deploy into the BRK Commons tenant, where the site's users sign
-in. Deployments in any other tenant send nothing.
-
-To turn reports off, clear **Report deployment status** in the portal form, or set
-`reportUrl` to an empty string. If the site can't be reached, the report step fails the
-deployment, so turn reports off for deployments that must not depend on it.
+Azure has no redirect after a deployment, so the template creates a **Start here workbook**
+(the `startHere` output) as its landing page. It is in the resource group's resource list
+and under its **Workbooks** menu. It lists the models you can call, read live from the
+gateway, and charts tokens, calls and failures from Application Insights. Its buttons open
+the gateway's access control, traces, cost analysis, Foundry and the AI Gateway portal.
 
 The deployment's **Outputs** in the Azure portal list everything a consumer needs:
 
@@ -90,7 +65,7 @@ The deployment's **Outputs** in the Azure portal list everything a consumer need
 | `tryIt` | A ready-to-run curl call with an Entra token |
 | `getApiKeyCommand`, `tryItWithKey` | Read the built-in test key and call with it |
 | `decisionUrl`, `decisionModelNames` | Decision model endpoint on the gateway |
-| `nextStepsUrl`, `startHere` | Next-steps page and the Start here workbook |
+| `startHere` | Start here workbook in the Azure portal |
 | `aiGatewayPortalUrl`, `azurePortalUrl` | Where to manage the gateway |
 | `grantAccessCommand` | Give another user, group or app access |
 
