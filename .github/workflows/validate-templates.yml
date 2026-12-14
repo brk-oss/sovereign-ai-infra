@@ -1,0 +1,54 @@
+name: Validate Azure templates
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Lint, build, and test templates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Bicep CLI
+        run: az bicep install && az bicep version
+
+      - name: Lint Bicep templates
+        run: |
+          az bicep lint -f provider-models-public-cloud/azure/main.bicep
+          az bicep lint -f open-weight-models-public-cloud/azure/main.bicep
+
+      - name: Build provider-models template and check for drift
+        run: |
+          az bicep build -f provider-models-public-cloud/azure/main.bicep --outfile provider-models-public-cloud/azure/azuredeploy.json
+          node -e "
+            const fs = require('fs');
+            const template = JSON.parse(fs.readFileSync('provider-models-public-cloud/azure/azuredeploy.json', 'utf8'));
+            const ui = JSON.parse(fs.readFileSync('provider-models-public-cloud/azure/createUiDefinition.json', 'utf8'));
+            for (const key of Object.keys(ui.parameters.outputs)) {
+              if (!Object.hasOwn(template.parameters, key)) {
+                throw new Error('provider createUiDefinition output missing from template parameters: ' + key);
+              }
+            }
+            console.log('provider-models createUiDefinition.json outputs match template parameters');
+          "
+          git diff --exit-code provider-models-public-cloud/azure/azuredeploy.json
+
+      - name: Build open-weight template, check for drift, and run tests
+        working-directory: open-weight-models-public-cloud/azure
+        run: |
+          node scripts/build.mjs
+          git diff --exit-code createUiDefinition.json azuredeploy.json
+          node --test 'test/*.test.mjs'
