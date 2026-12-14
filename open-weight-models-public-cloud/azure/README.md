@@ -74,21 +74,11 @@ next 100; set `monthlyBudget` to change it.
 
 ## Use the deployment
 
-Azure has no redirect after a deployment, so the template gives you two landing pages:
-
-- **Start here workbook** (the `startHere` output). It shows the model, its license and
-  scope, the cost, a ready-to-run call and the stop-billing command. It charts calls and
-  failures from Application Insights, and links to the next-steps page, the gateway's
-  access control, traces, cost analysis, Foundry and the AI Gateway portal.
-- **Next-steps page** (the `nextStepsUrl` output). It has a ready-to-run call and links
-  for this deployment.
-
-If you start from the Deploy to Azure button on the Sovereign AI briefing site, the site
-follows the deployment and opens the next-steps page when it finishes. The template
-reports the start and the finish to the site, as described in the
-[frontier models template](../../provider-models-public-cloud/azure/README.md#deployment-status-reports).
-Clear **Report deployment status** in the form, or set `reportUrl` to an empty string, to
-turn reports off.
+Azure has no redirect after a deployment, so the template creates a **Start here workbook**
+(the `startHere` output) as its landing page. It shows the model, its license and scope,
+the cost, a ready-to-run call and the stop-billing command. It charts calls and failures
+from Application Insights, and links to the gateway's access control, traces, cost
+analysis, Foundry and the AI Gateway portal.
 
 The deployment's **Outputs** list what a consumer needs:
 
@@ -101,7 +91,7 @@ The deployment's **Outputs** list what a consumer needs:
 | `estimatedHourlyCost`, `estimatedMonthlyCost`, `monthlyBudget` | Cost in USD and the budget amount |
 | `model`, `deploymentTemplate`, `license`, `huggingFaceModel`, `deploymentScope` | What runs, under which license, and where |
 | `stopBillingCommand` | The commands that stop billing, in the order Azure needs |
-| `nextStepsUrl`, `startHere` | Next-steps page and the Start here workbook |
+| `startHere` | Start here workbook in the Azure portal |
 | `grantAccessCommand` | Give another user, group or app access |
 
 Call the model with Entra ID:
@@ -144,7 +134,7 @@ The briefing's guidance for this variant, and how the template meets it:
   ```bash
   az role assignment list --scope <foundry account ID> --include-inherited -o table
   ```
-- **License and exit route.** The form, outputs, workbook and next-steps page show the
+- **License and exit route.** The form, outputs and workbook show the
   license and the Hugging Face ID. The same weights run anywhere: to leave public cloud,
   take them from Hugging Face to the briefing's **open weight models on private cloud**
   variant.
