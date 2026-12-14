@@ -14,7 +14,6 @@ const globalNotice = 'Global deployment: inference may run in any Azure region, 
 const pinningNotice = "Model weights are pinned to a tested release. The serving template (runtime, GPUs, context) follows Microsoft's latest; verify-catalog.sh flags when it moves from the tested version.";
 const switchNotice = 'To switch models, delete the resource group or the old deployment first. Redeploying with another model adds it and leaves the old one running and billed.';
 const quotaUrlSuffix = '/providers/Microsoft.CognitiveServices/locations/eastus2/managedComputeUsages?api-version=2026-11-01';
-const reportUrl = 'https://brk-tech-sovereign-ai.azurewebsites.net/api/deployments/report';
 
 const optionName = key => `option_${key.replace(/[-.]/g, '_')}`;
 const modelSel = "steps('model').modelKey";
@@ -196,12 +195,6 @@ const form = {
             label: 'Capture request and response payloads in traces (adds token usage and model to traces; stores prompt and completion text)',
             defaultValue: false,
           },
-          {
-            name: 'reportStatus',
-            type: 'Microsoft.Common.CheckBox',
-            label: 'Report deployment status to the Sovereign AI site, so it can follow this deployment and open its next steps (sends tenant, subscription, resource group and deployment names, your Entra object ID and the next-steps links)',
-            defaultValue: true,
-          },
         ],
       },
     ],
@@ -216,7 +209,6 @@ const form = {
       principalType: "[if(empty(steps('access').principalId), 'User', steps('access').principalType)]",
       payloadCapture: "[steps('telemetry').payloadCapture]",
       monthlyBudget: 0,
-      reportUrl: `[if(steps('telemetry').reportStatus, '${reportUrl}', '')]`,
     },
   },
 };
