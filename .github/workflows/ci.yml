@@ -118,7 +118,7 @@ jobs:
           node-version: 22
 
       - name: Install Bicep CLI
-        run: az bicep install && az bicep version
+        run: az bicep install --version v0.48.1 && az bicep version
 
       - name: Lint Bicep templates
         run: |
