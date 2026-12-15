@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches-ignore:
+      - main
+      # GitHub merge queue temporary branches — use merge_group, not push.
+      - 'gh-readonly-queue/**'
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  merge_group:
+
+# Cancel in-progress reruns for the same trigger only. push and pull_request must
+# not share a group: cancel-in-progress would leave CANCELLED required checks on
+# the PR commit and block merge even when pull_request CI passed. pull_request
+# actions are also split (opened/synchronize vs edited) so review-bot description
+# patches do not cancel an in-flight test run for the same commit.
+#
+# Overlapping runs can still leave CANCELLED rows beside SUCCESS for the same
+# check name on one head. scripts/lib/ci-check-rollup prefers non-CANCELLED
+# outcomes and treats CANCELLED-only as pending (repository-helpers#454), so
+# dep-updater / post-pr-submission-checks do not close or fail solely on
+# concurrency cancels.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.event.action || github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Guard
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.head_ref || github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          # Skip when the PR is already merged — a stack rebase can push a commit to the
+          # next branch after a merge lands, which would otherwise trigger a redundant CI
+          # run on an already-validated diff.
+          if [[ -n "${PR_NUMBER}" ]]; then
+            state=$(gh pr view "${PR_NUMBER}" --repo "${REPOSITORY}" --json state -q .state 2>/dev/null || true)
+            if [[ "${state}" == "MERGED" ]]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          # CodeRabbit appends review summaries to the PR description (pull_request
+          # edited). We want its review comments only, not a second full CI run.
+          if [[ "${{ github.event_name }}" == "pull_request" ]] \
+              && [[ "${{ github.event.action }}" == "edited" ]] \
+              && [[ "${{ github.event.sender.login }}" == "coderabbitai[bot]" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Pull request CI skipped: CodeRabbit description edit (review metadata only)"
+            exit 0
+          fi
+
+          # Skip push CI when an open PR already covers this branch.
+          # GitHub always delivers pull_request synchronize for PR-head pushes;
+          # the push trigger is only for restacks without an open PR.
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            BRANCH="${GITHUB_REF#refs/heads/}"
+            PR_COUNT=0
+            if count="$(gh pr list --repo "$GITHUB_REPOSITORY" \
+                --head "$BRANCH" --state open \
+                --json number --jq 'length' 2>/dev/null)"; then
+              PR_COUNT="$count"
+            fi
+            if [[ "$PR_COUNT" -gt 0 ]]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "Push CI skipped: open PR exists; pull_request handles this push"
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+  secret-scan:
+    name: Secret Scan
+    needs: guard
+    if: needs.guard.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Secret Scan
+        env:
+          GITLEAKS_BASE: ${{ github.event.pull_request.base.sha || '' }}
+          GITLEAKS_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash .github/ci/secret-scan
+
+  validate:
+    name: Lint, build, and test templates
+    needs: guard
+    if: needs.guard.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install Bicep CLI
+        run: az bicep install --version v0.48.1 && az bicep version
+
+      - name: Lint Bicep templates
+        run: |
+          az bicep lint -f provider-models-public-cloud/azure/main.bicep
+          az bicep lint -f open-weight-models-public-cloud/azure/main.bicep
+
+      - name: Build provider-models template and check for drift
+        run: |
+          az bicep build -f provider-models-public-cloud/azure/main.bicep --outfile provider-models-public-cloud/azure/azuredeploy.json
+          node -e "
+            const fs = require('fs');
+            const template = JSON.parse(fs.readFileSync('provider-models-public-cloud/azure/azuredeploy.json', 'utf8'));
+            const ui = JSON.parse(fs.readFileSync('provider-models-public-cloud/azure/createUiDefinition.json', 'utf8'));
+            for (const key of Object.keys(ui.parameters.outputs)) {
+              if (!Object.hasOwn(template.parameters, key)) {
+                throw new Error('provider createUiDefinition output missing from template parameters: ' + key);
+              }
+            }
+            console.log('provider-models createUiDefinition.json outputs match template parameters');
+          "
+          git diff --exit-code provider-models-public-cloud/azure/azuredeploy.json
+
+      - name: Build open-weight template, check for drift, and run tests
+        working-directory: open-weight-models-public-cloud/azure
+        run: |
+          node scripts/build.mjs
+          git diff --exit-code createUiDefinition.json azuredeploy.json
+          node --test 'test/*.test.mjs'
