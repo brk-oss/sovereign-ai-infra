@@ -69,10 +69,10 @@ az account get-access-token --resource api://<client-id> --query accessToken -o 
 | Limit | Default | Policy |
 |---|---|---|
 | Tokens per subscription per month (OpenAI API) | `monthlyTokensPerSubscription` = 1,000,000 | `llm-token-limit`, keyed by subscription |
-| Tokens per month across all callers | `monthlyBudget` / `pricePerMillionTokens` (10,000,000) | `llm-token-limit`, one shared key |
+| Tokens per month across all callers (OpenAI API) | `monthlyBudget` / `pricePerMillionTokens` (10,000,000) | `llm-token-limit`, one shared key |
 | Decision API calls per subscription per minute | `decisionCallsPerMinute` = 60 | `rate-limit-by-key` |
 
-A caller over a token quota gets `403` until the next month. Responses carry `x-quota-remaining-tokens` and `x-budget-remaining-tokens`. The Cost Management budget only alerts.
+A caller over an OpenAI token quota gets `403` until the next month. Responses carry `x-quota-remaining-tokens` and `x-budget-remaining-tokens`. Decision API calls only use the per-minute rate limit—they do not consume or stop at the shared monthly token budget. The Cost Management budget alerts on actual spend across all resources.
 
 ## Before you deploy
 
@@ -86,6 +86,10 @@ A caller over a token quota gets `403` until the next month. Responses carry `x-
 az group create -n rg-sovai-apim -l eastus2
 az deployment group create -g rg-sovai-apim -f main.bicep -p publisherEmail=you@example.com
 ```
+
+### Publish the developer portal
+
+Enabling the managed developer portal in the template does not publish it automatically. Before directing teams to sign up and get keys, an administrator must open the API Management instance in the Azure portal, select **Developer portal → Portal overview**, and click **Publish** (opening the portal administrative interface first if it has not yet been initialized).
 
 ## Cost
 

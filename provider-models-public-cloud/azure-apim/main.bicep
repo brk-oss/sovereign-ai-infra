@@ -57,7 +57,7 @@ param monthlyTokensPerSubscription int = 1000000
 param decisionCallsPerMinute int = 60
 
 @minValue(1)
-@description('Monthly budget in US dollars. The gateway enforces it as a monthly token quota shared by all callers (budget / price per million tokens), on top of each subscription\'s own quota, and a Cost Management budget alerts on actual spend.')
+@description('Monthly budget in US dollars. For OpenAI models, the gateway enforces it as a monthly token quota shared by all callers (budget / price per million tokens), on top of each subscription\'s own quota. Decision API calls are rate-limited per minute and excluded from this gateway token quota; the Cost Management budget alerts on actual spend across all resources.')
 param monthlyBudget int = 100
 
 @minValue(1)
@@ -439,7 +439,7 @@ resource product 'Microsoft.ApiManagement/service/products@2024-05-01' = {
   name: 'sovereign-ai-models'
   properties: {
     displayName: 'Sovereign AI models'
-    description: 'Provider-hosted models in Microsoft Foundry: OpenAI-compatible models and Microsoft-Decision-1. Each subscription may use ${monthlyTokensPerSubscription} tokens a month, within a shared monthly budget of ${monthlyBudget} USD (about ${monthlyTokenQuota} tokens). Calls need a Microsoft Entra token for ${entraAudience} as well as the subscription key.'
+    description: 'Provider-hosted models in Microsoft Foundry: OpenAI-compatible models and Microsoft-Decision-1. For OpenAI models, each subscription may use ${monthlyTokensPerSubscription} tokens a month, within a shared monthly budget of ${monthlyBudget} USD (about ${monthlyTokenQuota} tokens). Decision API calls are rate-limited to ${decisionCallsPerMinute} calls per subscription per minute and are not counted against or blocked by the monthly token budget. Calls need a Microsoft Entra token for ${entraAudience} as well as the subscription key.'
     subscriptionRequired: true
     approvalRequired: false
     state: 'published'
@@ -525,7 +525,7 @@ var startHereMarkdown = join([
   ''
   '**Decision models:** ${empty(decisionModelNames) ? 'none' : join(decisionModelNames, ', ')} at `${gatewayUrl}/decision/v1/systemone`'
   ''
-  '**Limits:** ${monthlyTokensPerSubscription} tokens per subscription per month, within a shared budget of ${monthlyBudget} USD (${monthlyTokenQuota} tokens) per month. Decision API: ${decisionCallsPerMinute} calls per subscription per minute.'
+  '**Limits:** OpenAI API: ${monthlyTokensPerSubscription} tokens per subscription per month, within a shared budget of ${monthlyBudget} USD (${monthlyTokenQuota} tokens) per month. Decision API: ${decisionCallsPerMinute} calls per subscription per minute (excluded from the monthly token budget; covered by Cost Management alerts).'
   ''
   '**Sign-in:** every call needs a subscription key (`api-key` header) and a Microsoft Entra token for `${entraAudience}` (`Authorization: Bearer` header).'
   ''

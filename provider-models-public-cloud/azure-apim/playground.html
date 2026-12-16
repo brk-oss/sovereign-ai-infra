@@ -44,7 +44,7 @@ const prompt = document.getElementById('prompt'), send = document.getElementById
 MODELS.forEach(m => { const o = document.createElement('option'); o.value = o.textContent = m; model.appendChild(o); });
 key.value = sessionStorage.getItem('sovai-key') || '';
 key.addEventListener('change', () => sessionStorage.setItem('sovai-key', key.value.trim()));
-let history = [];
+let history = [], inFlight = null, generation = 0;
 function add(cls, text, meta) {
   const hint = log.querySelector('.hint'); if (hint) hint.remove();
   const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text;
@@ -52,24 +52,34 @@ function add(cls, text, meta) {
   log.appendChild(d); log.scrollTop = log.scrollHeight; return d;
 }
 function err(text) { const d = document.createElement('div'); d.className = 'error'; d.textContent = text; log.appendChild(d); log.scrollTop = log.scrollHeight; }
-document.getElementById('clear').onclick = () => { history = []; log.innerHTML = ''; };
-prompt.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); document.getElementById('chat').requestSubmit(); } });
+document.getElementById('clear').onclick = () => {
+  generation++;
+  if (inFlight) { inFlight.abort(); inFlight = null; }
+  history = []; log.innerHTML = ''; send.disabled = false; prompt.focus();
+};
+prompt.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!inFlight) document.getElementById('chat').requestSubmit(); } });
 document.getElementById('chat').addEventListener('submit', async e => {
   e.preventDefault();
+  if (inFlight) return;
   const text = prompt.value.trim(), k = key.value.trim(), t = token.value.trim().replace(/^Bearer\s+/i, '');
   if (!text) return;
   if (!k) { err('Paste your subscription key first. Get one in the developer portal under Products > Sovereign AI models.'); return; }
   if (!t) { err('Paste a Microsoft Entra token first: az account get-access-token --resource __AUDIENCE__ --query accessToken -o tsv'); return; }
   sessionStorage.setItem('sovai-key', k);
+  const myGen = generation;
+  const controller = new AbortController();
+  inFlight = controller;
   history.push({ role: 'user', content: text }); add('user', text); prompt.value = '';
   send.disabled = true; const pending = add('assistant', '…');
   const started = performance.now();
   try {
     const r = await fetch('/openai/v1/chat/completions', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'api-key': k, 'Authorization': 'Bearer ' + t },
-      body: JSON.stringify({ model: model.value, messages: history })
+      body: JSON.stringify({ model: model.value, messages: history }),
+      signal: controller.signal
     });
     const body = await r.json().catch(() => ({}));
+    if (myGen !== generation) return;
     if (!r.ok) { pending.remove(); history.pop(); err(`HTTP ${r.status}: ${(body.error && body.error.message) || body.message || 'request failed'}`); return; }
     const reply = (body.choices && body.choices[0] && body.choices[0].message && body.choices[0].message.content) || '';
     history.push({ role: 'assistant', content: reply });
@@ -78,8 +88,12 @@ document.getElementById('chat').addEventListener('submit', async e => {
     add('assistant', reply, `${body.model || model.value} · ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens · ${Math.round(performance.now() - started)} ms`);
     const left = r.headers.get('x-quota-remaining-tokens');
     if (left) quota.textContent = `Your monthly quota left: ${Number(left).toLocaleString()} tokens`;
-  } catch (x) { pending.remove(); history.pop(); err('Request failed: ' + x.message); }
-  finally { send.disabled = false; prompt.focus(); }
+  } catch (x) {
+    if (myGen !== generation || x.name === 'AbortError') return;
+    pending.remove(); history.pop(); err('Request failed: ' + x.message);
+  } finally {
+    if (inFlight === controller) { inFlight = null; send.disabled = false; prompt.focus(); }
+  }
 });
 </script>
 </body>
