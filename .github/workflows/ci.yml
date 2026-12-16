@@ -122,8 +122,11 @@ jobs:
 
       - name: Lint Bicep templates
         run: |
-          az bicep lint -f provider-models-public-cloud/azure/main.bicep
-          az bicep lint -f open-weight-models-public-cloud/azure/main.bicep
+          shopt -s nullglob
+          for f in */azure*/main.bicep; do
+            echo "Linting $f"
+            az bicep lint -f "$f"
+          done
 
       - name: Build provider-models template and check for drift
         run: |
@@ -140,6 +143,14 @@ jobs:
             console.log('provider-models createUiDefinition.json outputs match template parameters');
           "
           git diff --exit-code provider-models-public-cloud/azure/azuredeploy.json
+
+      - name: Build the other provider-models templates and check for drift
+        run: |
+          shopt -s nullglob
+          for d in provider-models-public-cloud/azure-*/; do
+            az bicep build -f "${d}main.bicep" --outfile "${d}azuredeploy.json"
+            git diff --exit-code -- "${d}azuredeploy.json"
+          done
 
       - name: Build open-weight template, check for drift, and run tests
         working-directory: open-weight-models-public-cloud/azure

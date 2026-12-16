@@ -1,0 +1,1490 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.48.1.52935",
+      "templateHash": "6328698276571902349"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "eastus2",
+      "allowedValues": [
+        "eastus2",
+        "swedencentral"
+      ],
+      "metadata": {
+        "description": "Region for every resource."
+      }
+    },
+    "namePrefix": {
+      "type": "string",
+      "defaultValue": "sovai",
+      "minLength": 3,
+      "maxLength": 8,
+      "metadata": {
+        "description": "Short lowercase prefix for resource names."
+      }
+    },
+    "publisherEmail": {
+      "type": "string",
+      "metadata": {
+        "description": "Email address shown as the API publisher and used for API Management notifications."
+      }
+    },
+    "publisherName": {
+      "type": "string",
+      "defaultValue": "Sovereign AI",
+      "metadata": {
+        "description": "Publisher name shown in the developer portal."
+      }
+    },
+    "models": {
+      "type": "array",
+      "defaultValue": [
+        {
+          "name": "gpt-6.1-sol",
+          "format": "OpenAI",
+          "version": "2026-09-29",
+          "capacity": 20
+        },
+        {
+          "name": "gpt-6-sol",
+          "format": "OpenAI",
+          "version": "2026-09-22",
+          "capacity": 20
+        },
+        {
+          "name": "gpt-6-luna",
+          "format": "OpenAI",
+          "version": "2026-09-22",
+          "capacity": 20
+        },
+        {
+          "name": "gpt-6-astra",
+          "format": "OpenAI",
+          "version": "2026-09-03",
+          "capacity": 20
+        }
+      ],
+      "metadata": {
+        "description": "Foundry model deployments. Fields: name, format (OpenAI or Anthropic), version, capacity; optional deploymentName (defaults to name). Claude (Anthropic) deployments need a subscription that can buy the Anthropic Marketplace offer, plus organizationName."
+      }
+    },
+    "deploymentType": {
+      "type": "string",
+      "defaultValue": "GlobalStandard",
+      "allowedValues": [
+        "GlobalStandard",
+        "DataZoneStandard"
+      ],
+      "metadata": {
+        "description": "Deployment type for every model. GlobalStandard can process requests in any Azure region. DataZoneStandard keeps processing inside the data zone of the region (United States for East US 2, European Union for Sweden Central)."
+      }
+    },
+    "organizationName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Organization name sent to Anthropic. Needed only if models includes an Anthropic (Claude) deployment."
+      }
+    },
+    "entraAudience": {
+      "type": "string",
+      "defaultValue": "https://cognitiveservices.azure.com",
+      "metadata": {
+        "description": "Audience that callers' Microsoft Entra tokens must carry. The default works with az account get-access-token --resource https://cognitiveservices.azure.com. For production, register an app for this API and use its Application ID URI."
+      }
+    },
+    "teamId": {
+      "type": "string",
+      "defaultValue": "default",
+      "metadata": {
+        "description": "LiteLLM team that new callers join."
+      }
+    },
+    "userMonthlyBudget": {
+      "type": "int",
+      "defaultValue": 50,
+      "minValue": 1,
+      "metadata": {
+        "description": "Monthly LiteLLM budget for each caller, in US dollars. LiteLLM rejects the caller's requests once it is spent."
+      }
+    },
+    "teamMonthlyBudget": {
+      "type": "int",
+      "defaultValue": 1000,
+      "minValue": 1,
+      "metadata": {
+        "description": "Monthly LiteLLM budget for the whole team, in US dollars."
+      }
+    },
+    "userMonthlyTokens": {
+      "type": "int",
+      "defaultValue": 20000000,
+      "minValue": 1,
+      "metadata": {
+        "description": "Tokens each caller may use per month, enforced by API Management as a backstop to the LiteLLM budgets."
+      }
+    },
+    "maxReplicas": {
+      "type": "int",
+      "defaultValue": 10,
+      "minValue": 2,
+      "maxValue": 30,
+      "metadata": {
+        "description": "Most LiteLLM replicas. Each replica runs LiteLLM (1 vCPU, 2 GiB) and a Headroom sidecar (1 vCPU, 2 GiB)."
+      }
+    },
+    "postgresSku": {
+      "type": "string",
+      "defaultValue": "Standard_D2ds_v5",
+      "allowedValues": [
+        "Standard_B2s",
+        "Standard_D2ds_v5",
+        "Standard_D4ds_v5"
+      ],
+      "metadata": {
+        "description": "PostgreSQL compute. Standard_B2s (burstable) suits a pilot; Standard_D2ds_v5 (general purpose) is the production default."
+      }
+    },
+    "postgresHighAvailability": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Zone-redundant standby for PostgreSQL. Doubles the database cost."
+      }
+    },
+    "monthlyBudget": {
+      "type": "int",
+      "defaultValue": 1500,
+      "minValue": 1,
+      "metadata": {
+        "description": "Monthly budget for this resource group, in the billing currency. Alerts fire at 80% of actual spend and 100% of forecast spend."
+      }
+    },
+    "budgetAlertEmail": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional email address for budget alerts. Resource group owners are always notified."
+      }
+    },
+    "budgetStartDate": {
+      "type": "string",
+      "defaultValue": "[utcNow('yyyy-MM-01')]",
+      "metadata": {
+        "description": "First day of the budget period. Pass the original start date when you redeploy in a later month."
+      }
+    },
+    "secretSeed": {
+      "type": "securestring",
+      "defaultValue": "[newGuid()]",
+      "metadata": {
+        "description": "Seed for every generated secret (LiteLLM master and salt keys, database password, key-derivation secret). Generated on first deployment and stored in Key Vault as secret-seed: pass the same value when you redeploy, or the LiteLLM salt key changes and stored credentials become unreadable."
+      }
+    },
+    "litellmImage": {
+      "type": "string",
+      "defaultValue": "ghcr.io/berriai/litellm:v1.113.5@sha256:929120feb76d45552a9514f1b22a30a18d1ba1fbd0518a70dae63be5dc956759",
+      "metadata": {
+        "description": "LiteLLM image, pinned by digest (v1.113.5)."
+      }
+    },
+    "headroomImage": {
+      "type": "string",
+      "defaultValue": "ghcr.io/headroomlabs-ai/headroom:0.28.0-nonroot@sha256:b40127ea06d110f2411f7fe6d007f61dcf17a1dbb2b03a6a54fd75562b15fc5e",
+      "metadata": {
+        "description": "Headroom image, pinned by digest (v0.28.0, non-root)."
+      }
+    },
+    "otelCollectorImage": {
+      "type": "string",
+      "defaultValue": "otel/opentelemetry-collector-contrib:0.167.0",
+      "metadata": {
+        "description": "OpenTelemetry Collector image (contrib distribution)."
+      }
+    }
+  },
+  "variables": {
+    "copy": [
+      {
+        "name": "modelList",
+        "count": "[length(parameters('models'))]",
+        "input": "[if(equals(parameters('models')[copyIndex('modelList')].format, 'Anthropic'), createObject('model_name', coalesce(tryGet(parameters('models')[copyIndex('modelList')], 'deploymentName'), parameters('models')[copyIndex('modelList')].name), 'litellm_params', createObject('model', format('azure_ai/{0}', coalesce(tryGet(parameters('models')[copyIndex('modelList')], 'deploymentName'), parameters('models')[copyIndex('modelList')].name)), 'api_base', variables('anthropicBase')), 'model_info', createObject('base_model', parameters('models')[copyIndex('modelList')].name)), createObject('model_name', coalesce(tryGet(parameters('models')[copyIndex('modelList')], 'deploymentName'), parameters('models')[copyIndex('modelList')].name), 'litellm_params', createObject('model', format('azure/{0}', coalesce(tryGet(parameters('models')[copyIndex('modelList')], 'deploymentName'), parameters('models')[copyIndex('modelList')].name)), 'api_base', variables('openAiBase'), 'api_version', 'v1'), 'model_info', createObject('base_model', format('{0}{1}', variables('pricePrefix'), parameters('models')[copyIndex('modelList')].name))))]"
+      },
+      {
+        "name": "litellmVaultSecrets",
+        "count": "[length(variables('litellmSecrets'))]",
+        "input": {
+          "name": "[variables('litellmSecrets')[copyIndex('litellmVaultSecrets')]]",
+          "keyVaultUrl": "[format('{0}secrets/{1}', variables('vaultUri'), variables('litellmSecrets')[copyIndex('litellmVaultSecrets')])]",
+          "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base')))]"
+        }
+      }
+    ],
+    "$fxv#0": "# OpenTelemetry Collector: receives LiteLLM traces over OTLP/HTTP and exports them to Application\n# Insights. Add exporters here (Langfuse, Datadog, Grafana, any OTLP endpoint) to send the same\n# traces elsewhere; keep prompts out unless policy allows (LiteLLM turns off message logging).\nreceivers:\n  otlp:\n    protocols:\n      http:\n        endpoint: 0.0.0.0:4318\nprocessors:\n  batch: {}\nexporters:\n  azuremonitor:\n    connection_string: ${env:APPLICATIONINSIGHTS_CONNECTION_STRING}\nextensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      processors: [batch]\n      exporters: [azuremonitor]\n    metrics:\n      receivers: [otlp]\n      processors: [batch]\n      exporters: [azuremonitor]\n    logs:\n      receivers: [otlp]\n      processors: [batch]\n      exporters: [azuremonitor]\n",
+    "$fxv#1": "<policies>\n  <!--\n    API Management in front of LiteLLM (open source edition).\n    1. Only model routes pass; LiteLLM's admin API and UI stay private.\n    2. Every call needs a Microsoft Entra token from this tenant (Authorization: Bearer, or x-api-key).\n    3. Each caller gets a LiteLLM virtual key derived from their Entra object ID. API Management creates it\n       on the caller's first call (user_id = object ID, in team __TEAM_ID__, with a monthly budget), so\n       LiteLLM tracks spend and enforces budgets per user and per team without its enterprise JWT auth.\n    4. Client-supplied credentials, endpoints and identity headers are removed before LiteLLM sees them.\n    5. A monthly token quota per caller backs up LiteLLM's budgets.\n    Placeholders (__NAME__) are replaced by main.bicep.\n  -->\n  <inbound>\n    <base />\n    <choose>\n      <when condition=\"@(!System.Text.RegularExpressions.Regex.IsMatch(context.Request.OriginalUrl.Path, \"^/__API_PATH__/(v1/)?(chat/completions|completions|responses|embeddings|messages|models)(/.*)?$\"))\">\n        <return-response>\n          <set-status code=\"404\" reason=\"Not Found\" />\n        </return-response>\n      </when>\n    </choose>\n    <set-variable name=\"bearer\" value=\"@{\n      var auth = context.Request.Headers.GetValueOrDefault(\"Authorization\", \"\");\n      if (auth.StartsWith(\"Bearer \", StringComparison.OrdinalIgnoreCase)) { return auth.Substring(7).Trim(); }\n      return context.Request.Headers.GetValueOrDefault(\"x-api-key\", \"\").Trim();\n    }\" />\n    <validate-azure-ad-token tenant-id=\"__TENANT_ID__\" token-value=\"@((string)context.Variables[\"bearer\"])\" failed-validation-httpcode=\"401\" failed-validation-error-message=\"Send a Microsoft Entra token for __AUDIENCE__ in the Authorization header.\" output-token-variable-name=\"jwt\">\n      <audiences>\n        <audience>__AUDIENCE__</audience>\n      </audiences>\n    </validate-azure-ad-token>\n    <set-variable name=\"oid\" value=\"@(((Jwt)context.Variables[\"jwt\"]).Claims.GetValueOrDefault(\"oid\", \"\"))\" />\n    <set-variable name=\"caller\" value=\"@{\n      var claims = ((Jwt)context.Variables[\"jwt\"]).Claims;\n      return claims.GetValueOrDefault(\"preferred_username\", claims.GetValueOrDefault(\"upn\", claims.GetValueOrDefault(\"appid\", \"\")));\n    }\" />\n    <choose>\n      <when condition=\"@(string.IsNullOrEmpty((string)context.Variables[\"oid\"]))\">\n        <return-response>\n          <set-status code=\"401\" reason=\"Unauthorized\" />\n          <set-body>The token has no object ID (oid) claim.</set-body>\n        </return-response>\n      </when>\n    </choose>\n    <set-variable name=\"userKey\" value=\"@{\n      var hmac = new System.Security.Cryptography.HMACSHA256(System.Text.Encoding.UTF8.GetBytes(\"{{litellm-user-key-secret}}\"));\n      var hash = hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes((string)context.Variables[\"oid\"]));\n      return \"sk-\" + BitConverter.ToString(hash).Replace(\"-\", \"\").ToLowerInvariant();\n    }\" />\n    <!-- Create the caller's LiteLLM key on first use; remember for an hour that it exists. -->\n    <cache-lookup-value key=\"@(\"litellm-key-\" + (string)context.Variables[\"oid\"])\" variable-name=\"keyReady\" />\n    <choose>\n      <when condition=\"@(!context.Variables.ContainsKey(\"keyReady\"))\">\n        <send-request mode=\"new\" response-variable-name=\"keyInfo\" timeout=\"20\" ignore-error=\"true\">\n          <set-url>@(\"__LITELLM_URL__/key/info?key=\" + (string)context.Variables[\"userKey\"])</set-url>\n          <set-method>GET</set-method>\n          <set-header name=\"Authorization\" exists-action=\"override\">\n            <value>Bearer {{litellm-master-key}}</value>\n          </set-header>\n        </send-request>\n        <choose>\n          <when condition=\"@(context.Variables[\"keyInfo\"] == null || ((IResponse)context.Variables[\"keyInfo\"]).StatusCode != 200)\">\n            <!-- The team may already exist; that error is expected and ignored. -->\n            <send-request mode=\"new\" response-variable-name=\"teamNew\" timeout=\"20\" ignore-error=\"true\">\n              <set-url>__LITELLM_URL__/team/new</set-url>\n              <set-method>POST</set-method>\n              <set-header name=\"Authorization\" exists-action=\"override\">\n                <value>Bearer {{litellm-master-key}}</value>\n              </set-header>\n              <set-header name=\"Content-Type\" exists-action=\"override\">\n                <value>application/json</value>\n              </set-header>\n              <set-body>@(new JObject(\n                new JProperty(\"team_id\", \"__TEAM_ID__\"),\n                new JProperty(\"team_alias\", \"__TEAM_ID__\"),\n                new JProperty(\"max_budget\", __TEAM_MAX_BUDGET__),\n                new JProperty(\"budget_duration\", \"__BUDGET_DURATION__\")).ToString())</set-body>\n            </send-request>\n            <send-request mode=\"new\" response-variable-name=\"keyNew\" timeout=\"20\" ignore-error=\"true\">\n              <set-url>__LITELLM_URL__/key/generate</set-url>\n              <set-method>POST</set-method>\n              <set-header name=\"Authorization\" exists-action=\"override\">\n                <value>Bearer {{litellm-master-key}}</value>\n              </set-header>\n              <set-header name=\"Content-Type\" exists-action=\"override\">\n                <value>application/json</value>\n              </set-header>\n              <set-body>@(new JObject(\n                new JProperty(\"key\", (string)context.Variables[\"userKey\"]),\n                new JProperty(\"user_id\", (string)context.Variables[\"oid\"]),\n                new JProperty(\"team_id\", \"__TEAM_ID__\"),\n                new JProperty(\"key_alias\", (string)context.Variables[\"caller\"]),\n                new JProperty(\"max_budget\", __USER_MAX_BUDGET__),\n                new JProperty(\"budget_duration\", \"__BUDGET_DURATION__\"),\n                new JProperty(\"allowed_routes\", new JArray(\"llm_api_routes\")),\n                new JProperty(\"metadata\", new JObject(\n                  new JProperty(\"entra_oid\", (string)context.Variables[\"oid\"]),\n                  new JProperty(\"entra_name\", (string)context.Variables[\"caller\"]),\n                  new JProperty(\"created_by\", \"api-management\")))).ToString())</set-body>\n            </send-request>\n            <choose>\n              <when condition=\"@(context.Variables[\"keyNew\"] != null && ((IResponse)context.Variables[\"keyNew\"]).StatusCode == 200)\">\n                <cache-store-value key=\"@(\"litellm-key-\" + (string)context.Variables[\"oid\"])\" value=\"ready\" duration=\"3600\" />\n              </when>\n              <otherwise>\n                <return-response>\n                  <set-status code=\"503\" reason=\"Service Unavailable\" />\n                  <set-body>Could not create your gateway key. Try again in a minute.</set-body>\n                </return-response>\n              </otherwise>\n            </choose>\n          </when>\n          <otherwise>\n            <cache-store-value key=\"@(\"litellm-key-\" + (string)context.Variables[\"oid\"])\" value=\"ready\" duration=\"3600\" />\n          </otherwise>\n        </choose>\n      </when>\n    </choose>\n    <!-- LiteLLM sees only the caller's own key; client identity and credential headers are dropped. -->\n    <set-header name=\"Authorization\" exists-action=\"override\">\n      <value>@(\"Bearer \" + (string)context.Variables[\"userKey\"])</value>\n    </set-header>\n    <set-header name=\"x-api-key\" exists-action=\"delete\" />\n    <set-header name=\"api-key\" exists-action=\"delete\" />\n    <set-header name=\"x-litellm-api-key\" exists-action=\"delete\" />\n    <set-header name=\"x-goog-api-key\" exists-action=\"delete\" />\n    <set-header name=\"x-litellm-customer-id\" exists-action=\"delete\" />\n    <set-header name=\"x-litellm-end-user-id\" exists-action=\"delete\" />\n    <!-- Remove request fields that could redirect calls or carry credentials (LiteLLM advisories GHSA-2rwg-2wh4-7c4f, GHSA-m8fp-3f3g-j5p7). -->\n    <choose>\n      <when condition=\"@(context.Request.Method == \"POST\" && context.Request.Headers.GetValueOrDefault(\"Content-Type\", \"\").Contains(\"application/json\"))\">\n        <set-body>@{\n          var body = context.Request.Body.As<JObject>(preserveContent: true);\n          if (body == null) { return \"\"; }\n          foreach (var field in new [] { \"api_base\", \"base_url\", \"api_key\", \"api_version\", \"tenant_id\", \"client_id\", \"client_secret\", \"azure_username\", \"azure_password\", \"azure_scope\", \"azure_ad_token\", \"user_config\" }) {\n            body.Remove(field);\n          }\n          return body.ToString(Newtonsoft.Json.Formatting.None);\n        }</set-body>\n      </when>\n    </choose>\n    <llm-token-limit counter-key=\"@((string)context.Variables[\"oid\"])\" token-quota=\"__USER_TOKEN_QUOTA__\" token-quota-period=\"Monthly\" estimate-prompt-tokens=\"false\" remaining-quota-tokens-header-name=\"x-quota-remaining-tokens\" />\n    <llm-emit-token-metric namespace=\"litellm-gateway\">\n      <dimension name=\"User\" value=\"@((string)context.Variables[\"oid\"])\" />\n      <dimension name=\"API ID\" />\n    </llm-emit-token-metric>\n  </inbound>\n  <backend>\n    <forward-request timeout=\"600\" buffer-response=\"false\" />\n  </backend>\n  <outbound>\n    <base />\n  </outbound>\n  <on-error>\n    <base />\n  </on-error>\n</policies>\n",
+    "token": "[take(toLower(uniqueString(resourceGroup().id, parameters('namePrefix'))), 6)]",
+    "base": "[format('{0}-{1}', toLower(parameters('namePrefix')), variables('token'))]",
+    "tags": {
+      "sovereign-ai-variant": "provider-models-public-cloud",
+      "sovereign-ai-gateway": "apim-litellm"
+    },
+    "apimName": "[format('apim-{0}', variables('base'))]",
+    "modelAccountName": "[format('aimodels-{0}', variables('base'))]",
+    "keyVaultName": "[format('kv-{0}', replace(variables('base'), '-', ''))]",
+    "postgresName": "[format('pg-{0}', variables('base'))]",
+    "redisName": "[format('redis-{0}', variables('base'))]",
+    "environmentName": "[format('cae-{0}', variables('base'))]",
+    "apiPath": "llm",
+    "masterKey": "[format('sk-{0}{1}', replace(guid(parameters('secretSeed'), 'master-1'), '-', ''), replace(guid(parameters('secretSeed'), 'master-2'), '-', ''))]",
+    "saltKey": "[format('sk-{0}{1}', replace(guid(parameters('secretSeed'), 'salt-1'), '-', ''), replace(guid(parameters('secretSeed'), 'salt-2'), '-', ''))]",
+    "userKeySecret": "[format('{0}{1}', replace(guid(parameters('secretSeed'), 'user-key-1'), '-', ''), replace(guid(parameters('secretSeed'), 'user-key-2'), '-', ''))]",
+    "postgresPassword": "[format('Pg{0}!{1}', replace(guid(parameters('secretSeed'), 'postgres-1'), '-', ''), toUpper(take(replace(guid(parameters('secretSeed'), 'postgres-2'), '-', ''), 8)))]",
+    "postgresUser": "litellm",
+    "cognitiveServicesUserRole": "a97b65f3-24c7-4388-baec-2e87135dc908",
+    "vaultReaderRole": "4633458b-17de-408a-b874-0445c86b69e6",
+    "foundryZones": [
+      "privatelink.cognitiveservices.azure.com",
+      "privatelink.openai.azure.com",
+      "privatelink.services.ai.azure.com"
+    ],
+    "secretValues": {
+      "secret-seed": "[parameters('secretSeed')]",
+      "litellm-master-key": "[variables('masterKey')]",
+      "litellm-salt-key": "[variables('saltKey')]",
+      "litellm-user-key-secret": "[variables('userKeySecret')]",
+      "database-url": "[format('postgresql://{0}:{1}@{2}.postgres.database.azure.com:5432/litellm?sslmode=require', variables('postgresUser'), variables('postgresPassword'), variables('postgresName'))]"
+    },
+    "openAiBase": "[format('https://{0}.openai.azure.com', variables('modelAccountName'))]",
+    "anthropicBase": "[format('https://{0}.services.ai.azure.com/anthropic', variables('modelAccountName'))]",
+    "pricePrefix": "[if(equals(parameters('deploymentType'), 'DataZoneStandard'), if(equals(parameters('location'), 'swedencentral'), 'azure/eu/', 'azure/us/'), 'azure/')]",
+    "litellmConfig": {
+      "model_list": "[variables('modelList')]",
+      "litellm_settings": {
+        "drop_params": true,
+        "request_timeout": 600,
+        "json_logs": true,
+        "turn_off_message_logging": true,
+        "enable_azure_ad_token_refresh": true,
+        "callbacks": [
+          "otel"
+        ]
+      },
+      "router_settings": {
+        "routing_strategy": "simple-shuffle",
+        "redis_host": "os.environ/REDIS_HOST",
+        "redis_port": "os.environ/REDIS_PORT",
+        "redis_password": "os.environ/REDIS_PASSWORD"
+      },
+      "general_settings": {
+        "master_key": "os.environ/LITELLM_MASTER_KEY",
+        "database_url": "os.environ/DATABASE_URL",
+        "database_connection_pool_limit": 10,
+        "proxy_batch_write_at": 60,
+        "use_spend_logs_ledger": true
+      },
+      "guardrails": [
+        {
+          "guardrail_name": "headroom-compression",
+          "litellm_params": {
+            "guardrail": "headroom",
+            "mode": "pre_call",
+            "api_base": "http://localhost:8787",
+            "default_on": true,
+            "unreachable_fallback": "fail_open"
+          }
+        }
+      ]
+    },
+    "vaultUri": "[format('https://{0}{1}/', variables('keyVaultName'), environment().suffixes.keyvaultDns)]",
+    "litellmSecrets": [
+      "litellm-master-key",
+      "litellm-salt-key",
+      "database-url",
+      "redis-password"
+    ],
+    "apimSecrets": [
+      "litellm-master-key",
+      "litellm-user-key-secret"
+    ],
+    "budgetContactEmails": "[if(empty(parameters('budgetAlertEmail')), createArray(), createArray(parameters('budgetAlertEmail')))]",
+    "tokenCommand": "[format('az account get-access-token --resource {0} --query accessToken -o tsv', parameters('entraAudience'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2024-05-01",
+      "name": "[format('vnet-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.40.0.0/16"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "snet-apps",
+            "properties": {
+              "addressPrefix": "10.40.0.0/23",
+              "delegations": [
+                {
+                  "name": "apps",
+                  "properties": {
+                    "serviceName": "Microsoft.App/environments"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "snet-apim",
+            "properties": {
+              "addressPrefix": "10.40.2.0/24",
+              "delegations": [
+                {
+                  "name": "apim",
+                  "properties": {
+                    "serviceName": "Microsoft.Web/serverFarms"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "snet-endpoints",
+            "properties": {
+              "addressPrefix": "10.40.3.0/24"
+            }
+          },
+          {
+            "name": "snet-postgres",
+            "properties": {
+              "addressPrefix": "10.40.4.0/24",
+              "delegations": [
+                {
+                  "name": "postgres",
+                  "properties": {
+                    "serviceName": "Microsoft.DBforPostgreSQL/flexibleServers"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "copy": {
+        "name": "foundryDns",
+        "count": "[length(variables('foundryZones'))]"
+      },
+      "type": "Microsoft.Network/privateDnsZones",
+      "apiVersion": "2024-06-01",
+      "name": "[variables('foundryZones')[copyIndex()]]",
+      "location": "global",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "copy": {
+        "name": "foundryDnsLinks",
+        "count": "[length(variables('foundryZones'))]"
+      },
+      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+      "apiVersion": "2024-06-01",
+      "name": "[format('{0}/{1}', variables('foundryZones')[copyIndex()], format('link-{0}', variables('base')))]",
+      "location": "global",
+      "properties": {
+        "registrationEnabled": false,
+        "virtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', variables('foundryZones')[copyIndex()])]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones",
+      "apiVersion": "2024-06-01",
+      "name": "privatelink.redis.azure.net",
+      "location": "global",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+      "apiVersion": "2024-06-01",
+      "name": "[format('{0}/{1}', 'privatelink.redis.azure.net', format('link-{0}', variables('base')))]",
+      "location": "global",
+      "properties": {
+        "registrationEnabled": false,
+        "virtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', 'privatelink.redis.azure.net')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones",
+      "apiVersion": "2024-06-01",
+      "name": "[format('{0}.private.postgres.database.azure.com', variables('postgresName'))]",
+      "location": "global",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+      "apiVersion": "2024-06-01",
+      "name": "[format('{0}/{1}', format('{0}.private.postgres.database.azure.com', variables('postgresName')), format('link-{0}', variables('base')))]",
+      "location": "global",
+      "properties": {
+        "registrationEnabled": false,
+        "virtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', format('{0}.private.postgres.database.azure.com', variables('postgresName')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "apiVersion": "2023-09-01",
+      "name": "[format('log-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "retentionInDays": 30,
+        "sku": {
+          "name": "PerGB2018"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/components",
+      "apiVersion": "2020-02-02",
+      "name": "[format('appi-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "kind": "web",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "Application_Type": "web",
+        "IngestionMode": "LogAnalytics",
+        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.CognitiveServices/accounts",
+      "apiVersion": "2026-09-01",
+      "name": "[variables('modelAccountName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "AIServices",
+      "sku": {
+        "name": "S0"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "allowProjectManagement": false,
+        "customSubDomainName": "[variables('modelAccountName')]",
+        "disableLocalAuth": true,
+        "publicNetworkAccess": "Disabled",
+        "networkAcls": {
+          "defaultAction": "Deny"
+        }
+      }
+    },
+    {
+      "copy": {
+        "name": "deployments",
+        "count": "[length(parameters('models'))]",
+        "mode": "serial",
+        "batchSize": 1
+      },
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "apiVersion": "2026-09-01",
+      "name": "[format('{0}/{1}', variables('modelAccountName'), coalesce(tryGet(parameters('models')[copyIndex()], 'deploymentName'), parameters('models')[copyIndex()].name))]",
+      "sku": {
+        "name": "[parameters('deploymentType')]",
+        "capacity": "[parameters('models')[copyIndex()].capacity]"
+      },
+      "properties": "[union(createObject('model', createObject('format', parameters('models')[copyIndex()].format, 'name', parameters('models')[copyIndex()].name, 'version', parameters('models')[copyIndex()].version)), if(equals(parameters('models')[copyIndex()].format, 'Anthropic'), createObject('modelProviderData', createObject('organizationName', parameters('organizationName'), 'industry', 'Financial Services', 'countryCode', 'US')), createObject()))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints",
+      "apiVersion": "2024-05-01",
+      "name": "[format('pe-{0}', variables('modelAccountName'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "subnet": {
+          "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base'))), '2024-05-01').subnets[2].id]"
+        },
+        "privateLinkServiceConnections": [
+          {
+            "name": "foundry",
+            "properties": {
+              "privateLinkServiceId": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+              "groupIds": [
+                "account"
+              ]
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', format('pe-{0}', variables('modelAccountName')), 'default')]",
+      "properties": {
+        "copy": [
+          {
+            "name": "privateDnsZoneConfigs",
+            "count": "[length(variables('foundryZones'))]",
+            "input": {
+              "name": "[replace(variables('foundryZones')[copyIndex('privateDnsZoneConfigs')], '.', '-')]",
+              "properties": {
+                "privateDnsZoneId": "[resourceId('Microsoft.Network/privateDnsZones', variables('foundryZones')[copyIndex('privateDnsZoneConfigs')])]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "foundryDns",
+        "[resourceId('Microsoft.Network/privateEndpoints', format('pe-{0}', variables('modelAccountName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+      "name": "to-log-analytics",
+      "properties": {
+        "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]",
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "enabled": true
+          }
+        ],
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]",
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[format('id-litellm-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base'))), variables('cognitiveServicesUserRole'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base'))), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('cognitiveServicesUserRole'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base')))]",
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2023-07-01",
+      "name": "[variables('keyVaultName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "tenantId": "[tenant().tenantId]",
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "enableRbacAuthorization": true,
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": 30,
+        "enablePurgeProtection": true
+      }
+    },
+    {
+      "copy": {
+        "name": "secrets",
+        "count": "[length(items(variables('secretValues')))]"
+      },
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', variables('keyVaultName'), items(variables('secretValues'))[copyIndex()].key)]",
+      "properties": {
+        "value": "[items(variables('secretValues'))[copyIndex()].value]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/{1}', variables('keyVaultName'), 'redis-password')]",
+      "properties": {
+        "value": "[listKeys(resourceId('Microsoft.Cache/redisEnterprise/databases', variables('redisName'), 'default'), '2025-07-01').primaryKey]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Cache/redisEnterprise/databases', variables('redisName'), 'default')]",
+        "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base'))), variables('vaultReaderRole'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base'))), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('vaultReaderRole'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base')))]",
+        "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers",
+      "apiVersion": "2024-08-01",
+      "name": "[variables('postgresName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "[parameters('postgresSku')]",
+        "tier": "[if(startsWith(parameters('postgresSku'), 'Standard_B'), 'Burstable', 'GeneralPurpose')]"
+      },
+      "properties": {
+        "version": "16",
+        "administratorLogin": "[variables('postgresUser')]",
+        "administratorLoginPassword": "[variables('postgresPassword')]",
+        "storage": {
+          "storageSizeGB": 32,
+          "autoGrow": "Enabled"
+        },
+        "backup": {
+          "backupRetentionDays": 7,
+          "geoRedundantBackup": "Disabled"
+        },
+        "highAvailability": {
+          "mode": "[if(parameters('postgresHighAvailability'), 'ZoneRedundant', 'Disabled')]"
+        },
+        "network": {
+          "delegatedSubnetResourceId": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base'))), '2024-05-01').subnets[3].id]",
+          "privateDnsZoneArmResourceId": "[resourceId('Microsoft.Network/privateDnsZones', format('{0}.private.postgres.database.azure.com', variables('postgresName')))]",
+          "publicNetworkAccess": "Disabled"
+        },
+        "authConfig": {
+          "activeDirectoryAuth": "Disabled",
+          "passwordAuth": "Enabled"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', format('{0}.private.postgres.database.azure.com', variables('postgresName')))]",
+        "[resourceId('Microsoft.Network/privateDnsZones/virtualNetworkLinks', format('{0}.private.postgres.database.azure.com', variables('postgresName')), format('link-{0}', variables('base')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/databases",
+      "apiVersion": "2024-08-01",
+      "name": "[format('{0}/{1}', variables('postgresName'), 'litellm')]",
+      "properties": {
+        "charset": "UTF8",
+        "collation": "en_US.utf8"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', variables('postgresName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Cache/redisEnterprise",
+      "apiVersion": "2025-07-01",
+      "name": "[variables('redisName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Balanced_B0"
+      },
+      "properties": {
+        "highAvailability": "Enabled",
+        "minimumTlsVersion": "1.2",
+        "publicNetworkAccess": "Disabled"
+      }
+    },
+    {
+      "type": "Microsoft.Cache/redisEnterprise/databases",
+      "apiVersion": "2025-07-01",
+      "name": "[format('{0}/{1}', variables('redisName'), 'default')]",
+      "properties": {
+        "clientProtocol": "Encrypted",
+        "port": 10000,
+        "clusteringPolicy": "EnterpriseCluster",
+        "evictionPolicy": "VolatileLRU",
+        "accessKeysAuthentication": "Enabled"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Cache/redisEnterprise', variables('redisName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints",
+      "apiVersion": "2024-05-01",
+      "name": "[format('pe-{0}', variables('redisName'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "subnet": {
+          "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base'))), '2024-05-01').subnets[2].id]"
+        },
+        "privateLinkServiceConnections": [
+          {
+            "name": "redis",
+            "properties": {
+              "privateLinkServiceId": "[resourceId('Microsoft.Cache/redisEnterprise', variables('redisName'))]",
+              "groupIds": [
+                "redisEnterprise"
+              ]
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Cache/redisEnterprise', variables('redisName'))]",
+        "[resourceId('Microsoft.Cache/redisEnterprise/databases', variables('redisName'), 'default')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', format('pe-{0}', variables('redisName')), 'default')]",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "redis",
+            "properties": {
+              "privateDnsZoneId": "[resourceId('Microsoft.Network/privateDnsZones', 'privatelink.redis.azure.net')]"
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', 'privatelink.redis.azure.net')]",
+        "[resourceId('Microsoft.Network/privateEndpoints', format('pe-{0}', variables('redisName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.App/managedEnvironments",
+      "apiVersion": "2025-01-01",
+      "name": "[variables('environmentName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "vnetConfiguration": {
+          "infrastructureSubnetId": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base'))), '2024-05-01').subnets[0].id]",
+          "internal": true
+        },
+        "workloadProfiles": [
+          {
+            "name": "Consumption",
+            "workloadProfileType": "Consumption"
+          }
+        ],
+        "appLogsConfiguration": {
+          "destination": "log-analytics",
+          "logAnalyticsConfiguration": {
+            "customerId": "[reference(resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base'))), '2023-09-01').customerId]",
+            "sharedKey": "[listKeys(resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base'))), '2023-09-01').primarySharedKey]"
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2025-01-01",
+      "name": "otel-collector",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('environmentName'))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "ingress": {
+            "external": false,
+            "targetPort": 4318,
+            "transport": "http"
+          },
+          "secrets": [
+            {
+              "name": "collector-config",
+              "value": "[variables('$fxv#0')]"
+            },
+            {
+              "name": "appinsights-connection-string",
+              "value": "[reference(resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base'))), '2020-02-02').ConnectionString]"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "otel-collector",
+              "image": "[parameters('otelCollectorImage')]",
+              "args": [
+                "--config=/etc/otelcol/config.yaml"
+              ],
+              "env": [
+                {
+                  "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+                  "secretRef": "appinsights-connection-string"
+                }
+              ],
+              "resources": {
+                "cpu": "[json('0.25')]",
+                "memory": "0.5Gi"
+              },
+              "volumeMounts": [
+                {
+                  "volumeName": "config",
+                  "mountPath": "/etc/otelcol"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/",
+                    "port": 13133
+                  },
+                  "periodSeconds": 15
+                }
+              ]
+            }
+          ],
+          "volumes": [
+            {
+              "name": "config",
+              "storageType": "Secret",
+              "secrets": [
+                {
+                  "secretRef": "collector-config",
+                  "path": "config.yaml"
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": 1,
+            "maxReplicas": 2
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.App/managedEnvironments', variables('environmentName'))]",
+        "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2025-01-01",
+      "name": "litellm",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base'))))]": {}
+        }
+      },
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('environmentName'))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "ingress": {
+            "external": true,
+            "targetPort": 4000,
+            "transport": "auto",
+            "allowInsecure": false
+          },
+          "secrets": "[concat(variables('litellmVaultSecrets'), createArray(createObject('name', 'litellm-config', 'value', string(variables('litellmConfig')))))]"
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "litellm",
+              "image": "[parameters('litellmImage')]",
+              "args": [
+                "--config",
+                "/etc/litellm/config.yaml",
+                "--port",
+                "4000",
+                "--num_workers",
+                "1"
+              ],
+              "env": [
+                {
+                  "name": "LITELLM_MASTER_KEY",
+                  "secretRef": "litellm-master-key"
+                },
+                {
+                  "name": "LITELLM_SALT_KEY",
+                  "secretRef": "litellm-salt-key"
+                },
+                {
+                  "name": "DATABASE_URL",
+                  "secretRef": "database-url"
+                },
+                {
+                  "name": "REDIS_HOST",
+                  "value": "[reference(resourceId('Microsoft.Cache/redisEnterprise', variables('redisName')), '2025-07-01').hostName]"
+                },
+                {
+                  "name": "REDIS_PORT",
+                  "value": "10000"
+                },
+                {
+                  "name": "REDIS_PASSWORD",
+                  "secretRef": "redis-password"
+                },
+                {
+                  "name": "REDIS_SSL",
+                  "value": "true"
+                },
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base'))), '2023-01-31').clientId]"
+                },
+                {
+                  "name": "LITELLM_MODE",
+                  "value": "PRODUCTION"
+                },
+                {
+                  "name": "LITELLM_LOG",
+                  "value": "ERROR"
+                },
+                {
+                  "name": "OTEL_EXPORTER",
+                  "value": "otlp_http"
+                },
+                {
+                  "name": "OTEL_ENDPOINT",
+                  "value": "http://otel-collector/v1/traces"
+                },
+                {
+                  "name": "OTEL_SERVICE_NAME",
+                  "value": "litellm"
+                }
+              ],
+              "resources": {
+                "cpu": "[json('1.0')]",
+                "memory": "2Gi"
+              },
+              "volumeMounts": [
+                {
+                  "volumeName": "config",
+                  "mountPath": "/etc/litellm"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/health/readiness",
+                    "port": 4000
+                  },
+                  "initialDelaySeconds": 20,
+                  "periodSeconds": 10,
+                  "failureThreshold": 30
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/health/readiness",
+                    "port": 4000
+                  },
+                  "periodSeconds": 15
+                },
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/health/liveliness",
+                    "port": 4000
+                  },
+                  "periodSeconds": 30
+                }
+              ]
+            },
+            {
+              "name": "headroom",
+              "image": "[parameters('headroomImage')]",
+              "args": [
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "8787"
+              ],
+              "env": [
+                {
+                  "name": "HEADROOM_TELEMETRY",
+                  "value": "off"
+                }
+              ],
+              "resources": {
+                "cpu": "[json('1.0')]",
+                "memory": "2Gi"
+              },
+              "probes": [
+                {
+                  "type": "Startup",
+                  "tcpSocket": {
+                    "port": 8787
+                  },
+                  "periodSeconds": 10,
+                  "failureThreshold": 30
+                }
+              ]
+            }
+          ],
+          "volumes": [
+            {
+              "name": "config",
+              "storageType": "Secret",
+              "secrets": [
+                {
+                  "secretRef": "litellm-config",
+                  "path": "config.yaml"
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": 2,
+            "maxReplicas": "[parameters('maxReplicas')]",
+            "rules": [
+              {
+                "name": "http-concurrency",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "50"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.App/managedEnvironments', variables('environmentName'))]",
+        "deployments",
+        "[resourceId('Microsoft.Resources/deployments', 'environment-dns')]",
+        "[extensionResourceId(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base'))), variables('cognitiveServicesUserRole')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-litellm-{0}', variables('base'))), variables('vaultReaderRole')))]",
+        "[resourceId('Microsoft.Network/privateEndpoints/privateDnsZoneGroups', format('pe-{0}', variables('modelAccountName')), 'default')]",
+        "[resourceId('Microsoft.App/containerApps', 'otel-collector')]",
+        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers/databases', variables('postgresName'), 'litellm')]",
+        "[resourceId('Microsoft.Cache/redisEnterprise', variables('redisName'))]",
+        "[resourceId('Microsoft.Network/privateEndpoints/privateDnsZoneGroups', format('pe-{0}', variables('redisName')), 'default')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('keyVaultName'), 'redis-password')]",
+        "secrets"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service",
+      "apiVersion": "2024-05-01",
+      "name": "[variables('apimName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "StandardV2",
+        "capacity": 1
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "publisherEmail": "[parameters('publisherEmail')]",
+        "publisherName": "[parameters('publisherName')]",
+        "virtualNetworkType": "External",
+        "virtualNetworkConfiguration": {
+          "subnetResourceId": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base'))), '2024-05-01').subnets[1].id]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.ApiManagement/service', variables('apimName')), variables('vaultReaderRole'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('vaultReaderRole'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "namedValues",
+        "count": "[length(variables('apimSecrets'))]"
+      },
+      "type": "Microsoft.ApiManagement/service/namedValues",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), variables('apimSecrets')[copyIndex()])]",
+      "properties": {
+        "displayName": "[variables('apimSecrets')[copyIndex()]]",
+        "secret": true,
+        "keyVault": {
+          "secretIdentifier": "[format('{0}secrets/{1}', variables('vaultUri'), variables('apimSecrets')[copyIndex()])]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.ApiManagement/service', variables('apimName')), variables('vaultReaderRole')))]",
+        "secrets"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/loggers",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'appinsights')]",
+      "properties": {
+        "loggerType": "applicationInsights",
+        "resourceId": "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]",
+        "credentials": {
+          "connectionString": "[reference(resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base'))), '2020-02-02').ConnectionString]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/diagnostics",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'applicationinsights')]",
+      "properties": {
+        "loggerId": "[resourceId('Microsoft.ApiManagement/service/loggers', variables('apimName'), 'appinsights')]",
+        "alwaysLog": "allErrors",
+        "metrics": true,
+        "verbosity": "information",
+        "sampling": {
+          "samplingType": "fixed",
+          "percentage": 100
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.ApiManagement/service/loggers', variables('apimName'), 'appinsights')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'llm')]",
+      "properties": {
+        "displayName": "LLM gateway",
+        "description": "[format('OpenAI-compatible and Anthropic Messages APIs served by LiteLLM. Send a Microsoft Entra token for {0} in the Authorization header (or x-api-key). Models: {1}.', parameters('entraAudience'), join(map(parameters('models'), lambda('m', coalesce(tryGet(lambdaVariables('m'), 'deploymentName'), lambdaVariables('m').name))), ', '))]",
+        "path": "[variables('apiPath')]",
+        "protocols": [
+          "https"
+        ],
+        "serviceUrl": "[format('https://litellm.{0}', reference(resourceId('Microsoft.App/managedEnvironments', variables('environmentName')), '2025-01-01').defaultDomain)]",
+        "subscriptionRequired": false
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.App/managedEnvironments', variables('environmentName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/operations",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'llm', 'get')]",
+      "properties": {
+        "displayName": "GET",
+        "method": "GET",
+        "urlTemplate": "/*"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'llm')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/operations",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'llm', 'post')]",
+      "properties": {
+        "displayName": "POST",
+        "method": "POST",
+        "urlTemplate": "/*"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'llm')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/policies",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'llm', 'policy')]",
+      "properties": {
+        "format": "rawxml",
+        "value": "[reduce(items(createObject('__API_PATH__', variables('apiPath'), '__TENANT_ID__', tenant().tenantId, '__AUDIENCE__', parameters('entraAudience'), '__LITELLM_URL__', format('https://litellm.{0}', reference(resourceId('Microsoft.App/managedEnvironments', variables('environmentName')), '2025-01-01').defaultDomain), '__TEAM_ID__', parameters('teamId'), '__TEAM_MAX_BUDGET__', string(parameters('teamMonthlyBudget')), '__USER_MAX_BUDGET__', string(parameters('userMonthlyBudget')), '__BUDGET_DURATION__', '30d', '__USER_TOKEN_QUOTA__', string(parameters('userMonthlyTokens')))), variables('$fxv#1'), lambda('xml', 'r', replace(lambdaVariables('xml'), lambdaVariables('r').key, lambdaVariables('r').value)))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.App/managedEnvironments', variables('environmentName'))]",
+        "[resourceId('Microsoft.App/containerApps', 'litellm')]",
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'llm')]",
+        "namedValues"
+      ]
+    },
+    {
+      "type": "Microsoft.Consumption/budgets",
+      "apiVersion": "2023-11-01",
+      "name": "[format('budget-{0}', variables('base'))]",
+      "properties": {
+        "category": "Cost",
+        "amount": "[parameters('monthlyBudget')]",
+        "timeGrain": "Monthly",
+        "timePeriod": {
+          "startDate": "[parameters('budgetStartDate')]"
+        },
+        "notifications": {
+          "actual80": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": 80,
+            "thresholdType": "Actual",
+            "contactRoles": [
+              "Owner"
+            ],
+            "contactEmails": "[variables('budgetContactEmails')]"
+          },
+          "forecast100": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": 100,
+            "thresholdType": "Forecasted",
+            "contactRoles": [
+              "Owner"
+            ],
+            "contactEmails": "[variables('budgetContactEmails')]"
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "environment-dns",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "defaultDomain": {
+            "value": "[reference(resourceId('Microsoft.App/managedEnvironments', variables('environmentName')), '2025-01-01').defaultDomain]"
+          },
+          "staticIp": {
+            "value": "[reference(resourceId('Microsoft.App/managedEnvironments', variables('environmentName')), '2025-01-01').staticIp]"
+          },
+          "vnetId": {
+            "value": "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+          },
+          "linkName": {
+            "value": "[format('link-{0}', variables('base'))]"
+          },
+          "tags": {
+            "value": "[variables('tags')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.48.1.52935",
+              "templateHash": "16089663117888773846"
+            }
+          },
+          "parameters": {
+            "defaultDomain": {
+              "type": "string"
+            },
+            "staticIp": {
+              "type": "string"
+            },
+            "vnetId": {
+              "type": "string"
+            },
+            "linkName": {
+              "type": "string"
+            },
+            "tags": {
+              "type": "object"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Network/privateDnsZones",
+              "apiVersion": "2024-06-01",
+              "name": "[parameters('defaultDomain')]",
+              "location": "global",
+              "tags": "[parameters('tags')]"
+            },
+            {
+              "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+              "apiVersion": "2024-06-01",
+              "name": "[format('{0}/{1}', parameters('defaultDomain'), parameters('linkName'))]",
+              "location": "global",
+              "properties": {
+                "registrationEnabled": false,
+                "virtualNetwork": {
+                  "id": "[parameters('vnetId')]"
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateDnsZones', parameters('defaultDomain'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Network/privateDnsZones/A",
+              "apiVersion": "2024-06-01",
+              "name": "[format('{0}/{1}', parameters('defaultDomain'), '*')]",
+              "properties": {
+                "ttl": 300,
+                "aRecords": [
+                  {
+                    "ipv4Address": "[parameters('staticIp')]"
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Network/privateDnsZones', parameters('defaultDomain'))]"
+              ]
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.App/managedEnvironments', variables('environmentName'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "gatewayUrl": {
+      "type": "string",
+      "metadata": {
+        "description": "Base URL for clients. OpenAI clients use <gatewayUrl>/v1; Anthropic clients use <gatewayUrl>."
+      },
+      "value": "[format('{0}/{1}', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl, variables('apiPath'))]"
+    },
+    "tokenAudience": {
+      "type": "string",
+      "value": "[parameters('entraAudience')]"
+    },
+    "models": {
+      "type": "array",
+      "value": "[map(parameters('models'), lambda('m', coalesce(tryGet(lambdaVariables('m'), 'deploymentName'), lambdaVariables('m').name)))]"
+    },
+    "tryIt": {
+      "type": "string",
+      "value": "[format('TOKEN=$({0}); curl -s {1}/v1/chat/completions -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{2}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', variables('tokenCommand'), format('{0}/{1}', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl, variables('apiPath')), coalesce(tryGet(parameters('models')[0], 'deploymentName'), parameters('models')[0].name))]"
+    },
+    "claudeCodeSettings": {
+      "type": "object",
+      "metadata": {
+        "description": "Claude Code settings: the apiKeyHelper fetches a fresh Entra token for each session."
+      },
+      "value": {
+        "apiKeyHelper": "[variables('tokenCommand')]",
+        "env": {
+          "ANTHROPIC_BASE_URL": "[format('{0}/{1}', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl, variables('apiPath'))]"
+        }
+      }
+    },
+    "keyVaultName": {
+      "type": "string",
+      "value": "[variables('keyVaultName')]"
+    },
+    "getSecretSeedCommand": {
+      "type": "string",
+      "metadata": {
+        "description": "Command that prints the secret seed; pass it as secretSeed when you redeploy."
+      },
+      "value": "[format('az keyvault secret show --vault-name {0} -n secret-seed --query value -o tsv', variables('keyVaultName'))]"
+    },
+    "litellmInternalUrl": {
+      "type": "string",
+      "value": "[format('https://litellm.{0}', reference(resourceId('Microsoft.App/managedEnvironments', variables('environmentName')), '2025-01-01').defaultDomain)]"
+    },
+    "appInsightsName": {
+      "type": "string",
+      "value": "[format('appi-{0}', variables('base'))]"
+    },
+    "userMonthlyBudget": {
+      "type": "int",
+      "value": "[parameters('userMonthlyBudget')]"
+    },
+    "teamMonthlyBudget": {
+      "type": "int",
+      "value": "[parameters('teamMonthlyBudget')]"
+    }
+  }
+}
