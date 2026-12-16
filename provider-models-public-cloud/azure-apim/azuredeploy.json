@@ -1,0 +1,860 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.48.1.52935",
+      "templateHash": "5544023427340909456"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "eastus2",
+      "allowedValues": [
+        "eastus2",
+        "swedencentral"
+      ],
+      "metadata": {
+        "description": "Region for API Management, Foundry and monitoring."
+      }
+    },
+    "namePrefix": {
+      "type": "string",
+      "defaultValue": "sovai",
+      "minLength": 3,
+      "maxLength": 8,
+      "metadata": {
+        "description": "Short lowercase prefix for resource names."
+      }
+    },
+    "publisherEmail": {
+      "type": "string",
+      "metadata": {
+        "description": "Email address shown as the API publisher and used for API Management notifications."
+      }
+    },
+    "publisherName": {
+      "type": "string",
+      "defaultValue": "Sovereign AI",
+      "metadata": {
+        "description": "Publisher name shown in the developer portal."
+      }
+    },
+    "models": {
+      "type": "array",
+      "defaultValue": [
+        {
+          "name": "gpt-6.1-sol",
+          "format": "OpenAI",
+          "version": "2026-09-29",
+          "capacity": 20
+        },
+        {
+          "name": "gpt-6-sol",
+          "format": "OpenAI",
+          "version": "2026-09-22",
+          "capacity": 20
+        },
+        {
+          "name": "gpt-6-luna",
+          "format": "OpenAI",
+          "version": "2026-09-22",
+          "capacity": 20
+        },
+        {
+          "name": "gpt-6-astra",
+          "format": "OpenAI",
+          "version": "2026-09-03",
+          "capacity": 20
+        },
+        {
+          "name": "Microsoft-Decision-1",
+          "deploymentName": "decision-1",
+          "format": "Microsoft",
+          "version": "1",
+          "capacity": 10,
+          "api": "decision"
+        }
+      ],
+      "metadata": {
+        "description": "Foundry model deployments. Fields: name, format (OpenAI or Microsoft), version, capacity; optional deploymentName (defaults to name), sku (defaults to GlobalStandard) and api (openai or decision; defaults to openai)."
+      }
+    },
+    "selectedModels": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Names (deploymentName or name) of the models entries to deploy. Empty deploys every entry in models."
+      }
+    },
+    "deploymentType": {
+      "type": "string",
+      "defaultValue": "GlobalStandard",
+      "allowedValues": [
+        "GlobalStandard",
+        "DataZoneStandard"
+      ],
+      "metadata": {
+        "description": "Deployment type for every model entry without its own sku. GlobalStandard can process requests in any Azure region. DataZoneStandard keeps processing inside the data zone of the region (United States for East US 2, European Union for Sweden Central)."
+      }
+    },
+    "capacityOverride": {
+      "type": "int",
+      "defaultValue": 0,
+      "minValue": 0,
+      "metadata": {
+        "description": "If greater than 0, use this capacity for every selected model."
+      }
+    },
+    "entraAudience": {
+      "type": "string",
+      "defaultValue": "https://cognitiveservices.azure.com",
+      "metadata": {
+        "description": "Audience that callers' Microsoft Entra tokens must carry. The default works with az account get-access-token --resource https://cognitiveservices.azure.com. For production, register an app for this API and use its Application ID URI."
+      }
+    },
+    "monthlyTokensPerSubscription": {
+      "type": "int",
+      "defaultValue": 1000000,
+      "minValue": 1,
+      "metadata": {
+        "description": "Tokens each subscription (one developer portal key) may use per month across the OpenAI models."
+      }
+    },
+    "decisionCallsPerMinute": {
+      "type": "int",
+      "defaultValue": 60,
+      "minValue": 1,
+      "metadata": {
+        "description": "Decision API calls each subscription may make per minute."
+      }
+    },
+    "monthlyBudget": {
+      "type": "int",
+      "defaultValue": 100,
+      "minValue": 1,
+      "metadata": {
+        "description": "Monthly budget in US dollars. For OpenAI models, the gateway enforces it as a monthly token quota shared by all callers (budget / price per million tokens), on top of each subscription's own quota. Decision API calls are rate-limited per minute and excluded from this gateway token quota; the Cost Management budget alerts on actual spend across all resources."
+      }
+    },
+    "pricePerMillionTokens": {
+      "type": "int",
+      "defaultValue": 10,
+      "minValue": 1,
+      "metadata": {
+        "description": "Blended price per million tokens, in US dollars, used to convert the monthly budget into a token quota."
+      }
+    },
+    "budgetAlertEmail": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional email address for Cost Management budget alerts. Resource group owners are always notified."
+      }
+    },
+    "budgetStartDate": {
+      "type": "string",
+      "defaultValue": "[utcNow('yyyy-MM-01')]",
+      "metadata": {
+        "description": "First day of the Cost Management budget period. Defaults to the first day of the current month."
+      }
+    }
+  },
+  "variables": {
+    "$fxv#0": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Sovereign AI chat playground</title>\n<style>\n:root{--ink:#1a1208;--muted:#5f5a52;--line:#ddd8ce;--accent:#0f6cbd;--bg:#f7f6f2;--user:#e8f1fb;--bot:#fff}\n*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,\"Segoe UI\",sans-serif;color:var(--ink);background:var(--bg);height:100vh;display:flex;flex-direction:column}\nheader{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:12px 20px;background:#fff;border-bottom:1px solid var(--line)}\nheader h1{font-size:17px;margin:0 12px 0 0}label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:2px}\nselect,input,textarea,button{font:inherit}select,input{padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:#fff}\n#key,#token{width:290px}#budget{margin-left:auto;font-size:12px;color:var(--muted);text-align:right}\nmain{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:12px;max-width:900px;width:100%;margin:0 auto}\n.msg{padding:10px 14px;border-radius:10px;border:1px solid var(--line);white-space:pre-wrap;max-width:85%}\n.user{align-self:flex-end;background:var(--user)}.assistant{align-self:flex-start;background:var(--bot)}\n.meta{font-size:11px;color:var(--muted);margin-top:6px}.error{align-self:center;color:#a4262c;font-size:13px}\n.hint{color:var(--muted);text-align:center;margin-top:40px}\nform{display:flex;gap:10px;padding:14px 20px;background:#fff;border-top:1px solid var(--line);max-width:940px;width:100%;margin:0 auto}\ntextarea{flex:1;resize:none;height:56px;padding:8px 10px;border:1px solid var(--line);border-radius:8px}\nbutton{padding:0 18px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}button:disabled{opacity:.5;cursor:default}\n#clear{background:#fff;color:var(--ink);border:1px solid var(--line);font-weight:500}\na{color:var(--accent)}\n</style>\n</head>\n<body>\n<header>\n  <h1>Chat playground</h1>\n  <label>Model<select id=\"model\"></select></label>\n  <label>Subscription key<input id=\"key\" type=\"password\" placeholder=\"Paste your key from the developer portal\" autocomplete=\"off\"></label>\n  <label>Entra token<input id=\"token\" type=\"password\" placeholder=\"az account get-access-token --resource __AUDIENCE__ --query accessToken -o tsv\" autocomplete=\"off\"></label>\n  <div id=\"budget\">Get a key in the <a href=\"__PORTAL_URL__/profile\" target=\"_blank\" rel=\"noopener\">developer portal</a>.<br><span id=\"quota\"></span></div>\n</header>\n<main id=\"log\"><p class=\"hint\">Pick a model, paste your subscription key and a Microsoft Entra token, and start chatting. Get the token with <code>az account get-access-token --resource __AUDIENCE__ --query accessToken -o tsv</code>; it expires after about an hour. Calls count toward your subscription's monthly quota and the shared monthly budget.</p></main>\n<form id=\"chat\">\n  <textarea id=\"prompt\" placeholder=\"Send a message (Enter to send, Shift+Enter for a new line)\"></textarea>\n  <button id=\"send\" type=\"submit\">Send</button>\n  <button id=\"clear\" type=\"button\">Clear</button>\n</form>\n<script>\nconst MODELS = __MODELS__;\nconst model = document.getElementById('model'), key = document.getElementById('key'), token = document.getElementById('token'), log = document.getElementById('log');\nconst prompt = document.getElementById('prompt'), send = document.getElementById('send'), quota = document.getElementById('quota');\nMODELS.forEach(m => { const o = document.createElement('option'); o.value = o.textContent = m; model.appendChild(o); });\nkey.value = sessionStorage.getItem('sovai-key') || '';\nkey.addEventListener('change', () => sessionStorage.setItem('sovai-key', key.value.trim()));\nlet history = [], inFlight = null, generation = 0;\nfunction add(cls, text, meta) {\n  const hint = log.querySelector('.hint'); if (hint) hint.remove();\n  const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text;\n  if (meta) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = meta; d.appendChild(m); }\n  log.appendChild(d); log.scrollTop = log.scrollHeight; return d;\n}\nfunction err(text) { const d = document.createElement('div'); d.className = 'error'; d.textContent = text; log.appendChild(d); log.scrollTop = log.scrollHeight; }\ndocument.getElementById('clear').onclick = () => {\n  generation++;\n  if (inFlight) { inFlight.abort(); inFlight = null; }\n  history = []; log.innerHTML = ''; send.disabled = false; prompt.focus();\n};\nprompt.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!inFlight) document.getElementById('chat').requestSubmit(); } });\ndocument.getElementById('chat').addEventListener('submit', async e => {\n  e.preventDefault();\n  if (inFlight) return;\n  const text = prompt.value.trim(), k = key.value.trim(), t = token.value.trim().replace(/^Bearer\\s+/i, '');\n  if (!text) return;\n  if (!k) { err('Paste your subscription key first. Get one in the developer portal under Products > Sovereign AI models.'); return; }\n  if (!t) { err('Paste a Microsoft Entra token first: az account get-access-token --resource __AUDIENCE__ --query accessToken -o tsv'); return; }\n  sessionStorage.setItem('sovai-key', k);\n  const myGen = generation;\n  const controller = new AbortController();\n  inFlight = controller;\n  history.push({ role: 'user', content: text }); add('user', text); prompt.value = '';\n  send.disabled = true; const pending = add('assistant', '…');\n  const started = performance.now();\n  try {\n    const r = await fetch('/openai/v1/chat/completions', {\n      method: 'POST', headers: { 'Content-Type': 'application/json', 'api-key': k, 'Authorization': 'Bearer ' + t },\n      body: JSON.stringify({ model: model.value, messages: history }),\n      signal: controller.signal\n    });\n    const body = await r.json().catch(() => ({}));\n    if (myGen !== generation) return;\n    if (!r.ok) { pending.remove(); history.pop(); err(`HTTP ${r.status}: ${(body.error && body.error.message) || body.message || 'request failed'}`); return; }\n    const reply = (body.choices && body.choices[0] && body.choices[0].message && body.choices[0].message.content) || '';\n    history.push({ role: 'assistant', content: reply });\n    pending.remove();\n    const u = body.usage || {};\n    add('assistant', reply, `${body.model || model.value} · ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens · ${Math.round(performance.now() - started)} ms`);\n    const left = r.headers.get('x-quota-remaining-tokens');\n    if (left) quota.textContent = `Your monthly quota left: ${Number(left).toLocaleString()} tokens`;\n  } catch (x) {\n    if (myGen !== generation || x.name === 'AbortError') return;\n    pending.remove(); history.pop(); err('Request failed: ' + x.message);\n  } finally {\n    if (inFlight === controller) { inFlight = null; send.disabled = false; prompt.focus(); }\n  }\n});\n</script>\n</body>\n</html>\n",
+    "chosenModels": "[if(empty(parameters('selectedModels')), parameters('models'), filter(parameters('models'), lambda('m', contains(parameters('selectedModels'), coalesce(tryGet(lambdaVariables('m'), 'deploymentName'), lambdaVariables('m').name)))))]",
+    "effectiveModels": "[map(variables('chosenModels'), lambda('m', if(greater(parameters('capacityOverride'), 0), union(lambdaVariables('m'), createObject('capacity', parameters('capacityOverride'))), lambdaVariables('m'))))]",
+    "openAiModelNames": "[map(filter(variables('effectiveModels'), lambda('m', equals(coalesce(tryGet(lambdaVariables('m'), 'api'), 'openai'), 'openai'))), lambda('m', coalesce(tryGet(lambdaVariables('m'), 'deploymentName'), lambdaVariables('m').name)))]",
+    "decisionModelNames": "[map(filter(variables('effectiveModels'), lambda('m', equals(coalesce(tryGet(lambdaVariables('m'), 'api'), 'openai'), 'decision'))), lambda('m', coalesce(tryGet(lambdaVariables('m'), 'deploymentName'), lambdaVariables('m').name)))]",
+    "token": "[take(toLower(uniqueString(resourceGroup().id, parameters('namePrefix'))), 6)]",
+    "base": "[format('{0}-{1}', toLower(parameters('namePrefix')), variables('token'))]",
+    "apimName": "[format('apim-{0}', variables('base'))]",
+    "modelAccountName": "[format('aimodels-{0}', variables('base'))]",
+    "tags": {
+      "sovereign-ai-variant": "provider-models-public-cloud",
+      "sovereign-ai-gateway": "apim-standard-v2"
+    },
+    "monthlyTokenQuota": "[div(mul(parameters('monthlyBudget'), 1000000), parameters('pricePerMillionTokens'))]",
+    "cognitiveServicesUserRole": "a97b65f3-24c7-4388-baec-2e87135dc908",
+    "validateEntraToken": "[format('<validate-azure-ad-token tenant-id=\"{0}\" header-name=\"Authorization\" failed-validation-httpcode=\"401\" failed-validation-error-message=\"Send a Microsoft Entra token for {1} in the Authorization header.\"><audiences><audience>{2}</audience></audiences></validate-azure-ad-token>', tenant().tenantId, parameters('entraAudience'), parameters('entraAudience'))]",
+    "budgetContactEmails": "[if(empty(parameters('budgetAlertEmail')), createArray(), createArray(parameters('budgetAlertEmail')))]",
+    "portalBase": "[format('https://portal.azure.com/#@{0}', tenant().tenantId)]",
+    "dashboardName": "[format('start-{0}', variables('base'))]",
+    "dashboardUrl": "[format('{0}/dashboard/arm{1}/providers/Microsoft.Portal/dashboards/{2}', variables('portalBase'), resourceGroup().id, variables('dashboardName'))]",
+    "firstModel": "[if(empty(variables('openAiModelNames')), 'gpt-6.1-sol', variables('openAiModelNames')[0])]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "apiVersion": "2023-09-01",
+      "name": "[format('{0}-logs', variables('apimName'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "retentionInDays": 30,
+        "sku": {
+          "name": "PerGB2018"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/components",
+      "apiVersion": "2020-02-02",
+      "name": "[format('{0}-insights', variables('apimName'))]",
+      "location": "[parameters('location')]",
+      "kind": "web",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "Application_Type": "web",
+        "IngestionMode": "LogAnalytics",
+        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('apimName')))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('apimName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.CognitiveServices/accounts",
+      "apiVersion": "2026-09-01",
+      "name": "[variables('modelAccountName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "AIServices",
+      "sku": {
+        "name": "S0"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "allowProjectManagement": false,
+        "customSubDomainName": "[variables('modelAccountName')]",
+        "disableLocalAuth": true,
+        "publicNetworkAccess": "Enabled",
+        "networkAcls": {
+          "defaultAction": "Allow"
+        }
+      }
+    },
+    {
+      "copy": {
+        "name": "deployments",
+        "count": "[length(variables('effectiveModels'))]",
+        "mode": "serial",
+        "batchSize": 1
+      },
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "apiVersion": "2026-09-01",
+      "name": "[format('{0}/{1}', variables('modelAccountName'), coalesce(tryGet(variables('effectiveModels')[copyIndex()], 'deploymentName'), variables('effectiveModels')[copyIndex()].name))]",
+      "sku": {
+        "name": "[coalesce(tryGet(variables('effectiveModels')[copyIndex()], 'sku'), parameters('deploymentType'))]",
+        "capacity": "[variables('effectiveModels')[copyIndex()].capacity]"
+      },
+      "properties": {
+        "model": {
+          "format": "[variables('effectiveModels')[copyIndex()].format]",
+          "name": "[variables('effectiveModels')[copyIndex()].name]",
+          "version": "[variables('effectiveModels')[copyIndex()].version]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service",
+      "apiVersion": "2024-05-01",
+      "name": "[variables('apimName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "StandardV2",
+        "capacity": 1
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "publisherEmail": "[parameters('publisherEmail')]",
+        "publisherName": "[parameters('publisherName')]",
+        "developerPortalStatus": "Enabled"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), resourceId('Microsoft.ApiManagement/service', variables('apimName')), variables('cognitiveServicesUserRole'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('cognitiveServicesUserRole'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/loggers",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'appinsights')]",
+      "properties": {
+        "loggerType": "applicationInsights",
+        "resourceId": "[resourceId('Microsoft.Insights/components', format('{0}-insights', variables('apimName')))]",
+        "credentials": {
+          "connectionString": "[reference(resourceId('Microsoft.Insights/components', format('{0}-insights', variables('apimName'))), '2020-02-02').ConnectionString]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.Insights/components', format('{0}-insights', variables('apimName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/diagnostics",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'applicationinsights')]",
+      "properties": {
+        "loggerId": "[resourceId('Microsoft.ApiManagement/service/loggers', variables('apimName'), 'appinsights')]",
+        "alwaysLog": "allErrors",
+        "metrics": true,
+        "verbosity": "information",
+        "sampling": {
+          "samplingType": "fixed",
+          "percentage": 100
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.ApiManagement/service/loggers', variables('apimName'), 'appinsights')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/policies",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'policy')]",
+      "properties": {
+        "format": "rawxml",
+        "value": "[format('<policies><inbound><cors allow-credentials=\"true\" terminate-unmatched-request=\"false\"><allowed-origins><origin>{0}</origin><origin>{1}</origin></allowed-origins><allowed-methods preflight-result-max-age=\"300\"><method>*</method></allowed-methods><allowed-headers><header>*</header></allowed-headers><expose-headers><header>*</header></expose-headers></cors></inbound><backend><forward-request /></backend><outbound /><on-error /></policies>', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl, reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl)]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/backends",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'foundry-openai')]",
+      "properties": {
+        "protocol": "http",
+        "url": "[format('https://{0}.openai.azure.com/openai/v1', variables('modelAccountName'))]",
+        "description": "[format('Foundry OpenAI v1 endpoint on {0}.', variables('modelAccountName'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/backends",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'foundry-decision')]",
+      "properties": {
+        "protocol": "http",
+        "url": "[format('{0}providers/microsoft/v1', reference(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), '2026-09-01').endpoint)]",
+        "description": "[format('Foundry Microsoft decision endpoint on {0}.', variables('modelAccountName'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'openai')]",
+      "properties": {
+        "displayName": "OpenAI models",
+        "description": "[format('OpenAI-compatible Chat Completions and Responses. Set \"model\" to one of: {0}. Send your subscription key in the api-key header and a Microsoft Entra token for {1} in the Authorization header. To chat in the browser, open the chat playground at {2}/playground.', join(variables('openAiModelNames'), ', '), parameters('entraAudience'), reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl)]",
+        "path": "openai/v1",
+        "protocols": [
+          "https"
+        ],
+        "subscriptionRequired": true,
+        "subscriptionKeyParameterNames": {
+          "header": "api-key",
+          "query": "api-key"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/operations",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'openai', 'chat-completions')]",
+      "properties": {
+        "displayName": "Create chat completion",
+        "method": "POST",
+        "urlTemplate": "/chat/completions",
+        "description": "[format('Send a list of messages; set model to one of: {0}.', join(variables('openAiModelNames'), ', '))]",
+        "request": {
+          "representations": [
+            {
+              "contentType": "application/json",
+              "examples": {
+                "default": {
+                  "value": {
+                    "model": "[if(empty(variables('openAiModelNames')), 'gpt-6.1-sol', variables('openAiModelNames')[0])]",
+                    "messages": [
+                      {
+                        "role": "system",
+                        "content": "You are a helpful assistant."
+                      },
+                      {
+                        "role": "user",
+                        "content": "Explain sovereign AI in one sentence."
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'openai')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/operations",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'openai', 'responses')]",
+      "properties": {
+        "displayName": "Create response",
+        "method": "POST",
+        "urlTemplate": "/responses",
+        "description": "[format('Create a response; set model to one of: {0}.', join(variables('openAiModelNames'), ', '))]",
+        "request": {
+          "representations": [
+            {
+              "contentType": "application/json",
+              "examples": {
+                "default": {
+                  "value": {
+                    "model": "[if(empty(variables('openAiModelNames')), 'gpt-6.1-sol', variables('openAiModelNames')[0])]",
+                    "input": "Explain sovereign AI in one sentence."
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'openai')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/policies",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'openai', 'policy')]",
+      "properties": {
+        "format": "rawxml",
+        "value": "[format('<policies><inbound><base />{0}<authentication-managed-identity resource=\"https://cognitiveservices.azure.com\" /><set-backend-service backend-id=\"{1}\" /><llm-token-limit counter-key=\"@(&quot;subscription-&quot; + context.Subscription.Id)\" token-quota=\"{2}\" token-quota-period=\"Monthly\" estimate-prompt-tokens=\"false\" remaining-quota-tokens-header-name=\"x-quota-remaining-tokens\" tokens-consumed-header-name=\"x-tokens-consumed\" /><llm-token-limit counter-key=\"sovereign-ai-monthly-budget\" token-quota=\"{3}\" token-quota-period=\"Monthly\" estimate-prompt-tokens=\"false\" remaining-quota-tokens-header-name=\"x-budget-remaining-tokens\" /><llm-emit-token-metric namespace=\"sovereign-ai\"><dimension name=\"API ID\" /><dimension name=\"Subscription ID\" /></llm-emit-token-metric></inbound><backend><base /></backend><outbound><base /></outbound><on-error><base /></on-error></policies>', variables('validateEntraToken'), 'foundry-openai', parameters('monthlyTokensPerSubscription'), variables('monthlyTokenQuota'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'openai')]",
+        "[resourceId('Microsoft.ApiManagement/service/backends', variables('apimName'), 'foundry-openai')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'decision')]",
+      "properties": {
+        "displayName": "Decision models",
+        "description": "[format('Microsoft-Decision-1 typed decisions (noul, choice, score). Set \"model\" to one of: {0}. Send your subscription key in the api-key header and a Microsoft Entra token for {1} in the Authorization header.', join(variables('decisionModelNames'), ', '), parameters('entraAudience'))]",
+        "path": "decision/v1",
+        "protocols": [
+          "https"
+        ],
+        "subscriptionRequired": true,
+        "subscriptionKeyParameterNames": {
+          "header": "api-key",
+          "query": "api-key"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/operations",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'decision', 'systemone')]",
+      "properties": {
+        "displayName": "Make decisions",
+        "method": "POST",
+        "urlTemplate": "/systemone",
+        "description": "[format('Ask typed questions (noul, choice, score) about a text or JSON state; set model to one of: {0}.', join(variables('decisionModelNames'), ', '))]",
+        "request": {
+          "representations": [
+            {
+              "contentType": "application/json",
+              "examples": {
+                "default": {
+                  "value": {
+                    "model": "[if(empty(variables('decisionModelNames')), 'decision-1', variables('decisionModelNames')[0])]",
+                    "state": "The API returns 500 on every call.",
+                    "questions": {
+                      "team": {
+                        "type": "choice",
+                        "instructions": "Which team should handle this ticket?",
+                        "criteria": {
+                          "billing": "Charges, invoices, and refunds",
+                          "engineering": "Bugs, errors, and outages",
+                          "support": "How-to and account questions"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'decision')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/policies",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'decision', 'policy')]",
+      "properties": {
+        "format": "rawxml",
+        "value": "[format('<policies><inbound><base />{0}<rate-limit-by-key calls=\"{1}\" renewal-period=\"60\" counter-key=\"@(&quot;decision-&quot; + context.Subscription.Id)\" /><authentication-managed-identity resource=\"https://cognitiveservices.azure.com\" /><set-backend-service backend-id=\"{2}\" /></inbound><backend><base /></backend><outbound><base /></outbound><on-error><base /></on-error></policies>', variables('validateEntraToken'), parameters('decisionCallsPerMinute'), 'foundry-decision')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'decision')]",
+        "[resourceId('Microsoft.ApiManagement/service/backends', variables('apimName'), 'foundry-decision')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'playground')]",
+      "properties": {
+        "displayName": "Chat playground",
+        "description": "[format('Browser chat app for the OpenAI models. Open {0}/playground and paste your subscription key and an Entra token.', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl)]",
+        "path": "playground",
+        "protocols": [
+          "https"
+        ],
+        "subscriptionRequired": false
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/operations",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'playground', 'page')]",
+      "properties": {
+        "displayName": "Open the chat playground",
+        "method": "GET",
+        "urlTemplate": "/"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'playground')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/apis/operations/policies",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}/{3}', variables('apimName'), 'playground', 'page', 'policy')]",
+      "properties": {
+        "format": "rawxml",
+        "value": "[format('<policies><inbound><base /><return-response><set-status code=\"200\" reason=\"OK\" /><set-header name=\"Content-Type\" exists-action=\"override\"><value>text/html; charset=utf-8</value></set-header><set-header name=\"Cache-Control\" exists-action=\"override\"><value>no-store</value></set-header><set-body><![CDATA[{0}]]></set-body></return-response></inbound><backend><base /></backend><outbound><base /></outbound><on-error><base /></on-error></policies>', replace(replace(replace(variables('$fxv#0'), '__MODELS__', string(variables('openAiModelNames'))), '__PORTAL_URL__', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl), '__AUDIENCE__', parameters('entraAudience')))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.ApiManagement/service/apis/operations', variables('apimName'), 'playground', 'page')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/products",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', variables('apimName'), 'sovereign-ai-models')]",
+      "properties": {
+        "displayName": "Sovereign AI models",
+        "description": "[format('Provider-hosted models in Microsoft Foundry: OpenAI-compatible models and Microsoft-Decision-1. For OpenAI models, each subscription may use {0} tokens a month, within a shared monthly budget of {1} USD (about {2} tokens). Decision API calls are rate-limited to {3} calls per subscription per minute and are not counted against or blocked by the monthly token budget. Calls need a Microsoft Entra token for {4} as well as the subscription key.', parameters('monthlyTokensPerSubscription'), parameters('monthlyBudget'), variables('monthlyTokenQuota'), parameters('decisionCallsPerMinute'), parameters('entraAudience'))]",
+        "subscriptionRequired": true,
+        "approvalRequired": false,
+        "state": "published"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/products/apis",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'sovereign-ai-models', 'openai')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'openai')]",
+        "[resourceId('Microsoft.ApiManagement/service/products', variables('apimName'), 'sovereign-ai-models')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/products/apis",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'sovereign-ai-models', 'decision')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/apis', variables('apimName'), 'decision')]",
+        "[resourceId('Microsoft.ApiManagement/service/products', variables('apimName'), 'sovereign-ai-models')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/products/groups",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'sovereign-ai-models', 'developers')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/products', variables('apimName'), 'sovereign-ai-models')]"
+      ]
+    },
+    {
+      "type": "Microsoft.ApiManagement/service/products/groups",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}/{2}', variables('apimName'), 'sovereign-ai-models', 'guests')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service/products', variables('apimName'), 'sovereign-ai-models')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Consumption/budgets",
+      "apiVersion": "2023-11-01",
+      "name": "[format('budget-{0}', variables('base'))]",
+      "properties": {
+        "category": "Cost",
+        "amount": "[parameters('monthlyBudget')]",
+        "timeGrain": "Monthly",
+        "timePeriod": {
+          "startDate": "[parameters('budgetStartDate')]"
+        },
+        "notifications": {
+          "actual80": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": 80,
+            "thresholdType": "Actual",
+            "contactRoles": [
+              "Owner"
+            ],
+            "contactEmails": "[variables('budgetContactEmails')]"
+          },
+          "forecast100": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": 100,
+            "thresholdType": "Forecasted",
+            "contactRoles": [
+              "Owner"
+            ],
+            "contactEmails": "[variables('budgetContactEmails')]"
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Portal/dashboards",
+      "apiVersion": "2020-09-01-preview",
+      "name": "[variables('dashboardName')]",
+      "location": "[parameters('location')]",
+      "tags": "[union(variables('tags'), createObject('hidden-title', format('Start here: {0}', variables('apimName'))))]",
+      "properties": {
+        "lenses": [
+          {
+            "order": 0,
+            "parts": [
+              {
+                "position": {
+                  "x": 0,
+                  "y": 0,
+                  "colSpan": 8,
+                  "rowSpan": 9
+                },
+                "metadata": {
+                  "inputs": [],
+                  "type": "Extension/HubsExtension/PartType/MarkdownPart",
+                  "settings": {
+                    "content": {
+                      "settings": {
+                        "content": "[join(createArray('## Your models are ready', '', format('**Start in the [developer portal]({0}).** Sign in or sign up, subscribe to **Sovereign AI models**, copy your key and try the APIs in the test console.', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl), '', format('**Gateway:** {0}', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl), '', format('**OpenAI models:** {0} at `{1}/openai/v1`', join(variables('openAiModelNames'), ', '), reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl), '', format('**Decision models:** {0} at `{1}/decision/v1/systemone`', if(empty(variables('decisionModelNames')), 'none', join(variables('decisionModelNames'), ', ')), reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl), '', format('**Limits:** OpenAI API: {0} tokens per subscription per month, within a shared budget of {1} USD ({2} tokens) per month. Decision API: {3} calls per subscription per minute (excluded from the monthly token budget; covered by Cost Management alerts).', parameters('monthlyTokensPerSubscription'), parameters('monthlyBudget'), variables('monthlyTokenQuota'), parameters('decisionCallsPerMinute')), '', format('**Sign-in:** every call needs a subscription key (`api-key` header) and a Microsoft Entra token for `{0}` (`Authorization: Bearer` header).', parameters('entraAudience')), '', '### Next steps', format('1. [Open the developer portal]({0}) to get a key.', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl), '2. Copy a ready-to-run call from the deployment output **tryIt**.', '3. Try a call:', '```', format('TOKEN=$(az account get-access-token --resource {0} --query accessToken -o tsv)', parameters('entraAudience')), format('curl -s {0}/openai/v1/chat/completions -H \"api-key: <your key>\" -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{1}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl, variables('firstModel')), '```', format('4. Review traces and token metrics in [Application Insights]({0}/resource{1}/logs).', variables('portalBase'), resourceId('Microsoft.Insights/components', format('{0}-insights', variables('apimName')))), format('5. Track spend in [Cost analysis]({0}/resource{1}/costanalysis).', variables('portalBase'), resourceGroup().id)), '\n')]",
+                        "title": "Start here",
+                        "subtitle": "[variables('apimName')]"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "position": {
+                  "x": 8,
+                  "y": 0,
+                  "colSpan": 6,
+                  "rowSpan": 4
+                },
+                "metadata": {
+                  "inputs": [
+                    {
+                      "name": "options",
+                      "isOptional": true,
+                      "value": {
+                        "chart": {
+                          "metrics": [
+                            {
+                              "resourceMetadata": {
+                                "id": "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]"
+                              },
+                              "name": "Requests",
+                              "aggregationType": 1,
+                              "namespace": "microsoft.apimanagement/service",
+                              "metricVisualization": {
+                                "displayName": "Gateway requests"
+                              }
+                            }
+                          ],
+                          "title": "Gateway requests",
+                          "titleKind": 1,
+                          "visualization": {
+                            "chartType": 2
+                          },
+                          "timespan": {
+                            "relative": {
+                              "duration": 86400000
+                            },
+                            "showUTCTime": false,
+                            "grain": 1
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "sharedTimeRange",
+                      "isOptional": true
+                    }
+                  ],
+                  "type": "Extension/HubsExtension/PartType/MonitorChartPart",
+                  "settings": {}
+                }
+              }
+            ]
+          }
+        ],
+        "metadata": {
+          "model": {
+            "timeRange": {
+              "value": {
+                "relative": {
+                  "duration": 24,
+                  "timeUnit": 1
+                }
+              },
+              "type": "MsPortalFx.Composition.Configuration.ValueTypes.TimeRange"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.Insights/components', format('{0}-insights', variables('apimName')))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "developerPortalUrl": {
+      "type": "string",
+      "metadata": {
+        "description": "Start here: the developer portal, where consumers get a key and try the APIs."
+      },
+      "value": "[reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl]"
+    },
+    "startHere": {
+      "type": "string",
+      "metadata": {
+        "description": "Portal dashboard with next steps and live gateway charts."
+      },
+      "value": "[variables('dashboardUrl')]"
+    },
+    "gatewayUrl": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl]"
+    },
+    "openAiBaseUrl": {
+      "type": "string",
+      "value": "[format('{0}/openai/v1', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl)]"
+    },
+    "decisionUrl": {
+      "type": "string",
+      "value": "[format('{0}/decision/v1/systemone', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl)]"
+    },
+    "playgroundUrl": {
+      "type": "string",
+      "metadata": {
+        "description": "Browser chat playground served by the gateway."
+      },
+      "value": "[format('{0}/playground', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl)]"
+    },
+    "openAiModels": {
+      "type": "array",
+      "value": "[variables('openAiModelNames')]"
+    },
+    "decisionModels": {
+      "type": "array",
+      "value": "[variables('decisionModelNames')]"
+    },
+    "monthlyBudgetUsd": {
+      "type": "int",
+      "value": "[parameters('monthlyBudget')]"
+    },
+    "monthlyTokenQuota": {
+      "type": "int",
+      "value": "[variables('monthlyTokenQuota')]"
+    },
+    "monthlyTokensPerSubscription": {
+      "type": "int",
+      "value": "[parameters('monthlyTokensPerSubscription')]"
+    },
+    "deploymentType": {
+      "type": "string",
+      "value": "[parameters('deploymentType')]"
+    },
+    "tokenAudience": {
+      "type": "string",
+      "metadata": {
+        "description": "Audience for the Microsoft Entra token that every call must carry."
+      },
+      "value": "[parameters('entraAudience')]"
+    },
+    "tryIt": {
+      "type": "string",
+      "value": "[format('TOKEN=$(az account get-access-token --resource {0} --query accessToken -o tsv); curl -s {1}/openai/v1/chat/completions -H \"api-key: <your key>\" -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{2}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', parameters('entraAudience'), reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl, variables('firstModel'))]"
+    },
+    "apimName": {
+      "type": "string",
+      "value": "[variables('apimName')]"
+    },
+    "appInsightsName": {
+      "type": "string",
+      "value": "[format('{0}-insights', variables('apimName'))]"
+    }
+  }
+}

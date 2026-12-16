@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "5473682998413745329"
+      "templateHash": "12506975425355619464"
     }
   },
   "parameters": {
@@ -129,12 +129,31 @@
         "description": "Names (deploymentName or name) of the models entries to deploy. Empty deploys every entry in models. The portal form sets this from its model checklist."
       }
     },
+    "deploymentType": {
+      "type": "string",
+      "defaultValue": "GlobalStandard",
+      "allowedValues": [
+        "GlobalStandard",
+        "DataZoneStandard"
+      ],
+      "metadata": {
+        "description": "Deployment type for every model entry without its own sku. GlobalStandard can process requests in any Azure region. DataZoneStandard keeps processing inside the data zone of the Foundry region (United States for East US 2, European Union for Sweden Central). Claude models support DataZoneStandard in East US 2 only."
+      }
+    },
     "capacityOverride": {
       "type": "int",
       "defaultValue": 0,
       "minValue": 0,
       "metadata": {
-        "description": "If greater than 0, use this Global Standard capacity for every selected model instead of each entry's capacity."
+        "description": "If greater than 0, use this capacity for every selected model instead of each entry's capacity."
+      }
+    },
+    "tokensPerCallerPerDay": {
+      "type": "int",
+      "defaultValue": 1000000,
+      "minValue": 0,
+      "metadata": {
+        "description": "Tokens (prompt plus completion) each caller may use per day through each model alias, counted by caller identity. Callers over the limit get 429 until it resets. 0 turns the limit off."
       }
     },
     "aliases": {
@@ -234,8 +253,8 @@
       "OpenAI": "OpenAIChatCompletions",
       "Anthropic": "AnthropicMessages"
     },
+    "aliasPolicies": "[if(greater(parameters('tokensPerCallerPerDay'), 0), createArray(createObject('type', 'tokenLimit', 'count', parameters('tokensPerCallerPerDay'), 'period', 'day', 'counterKey', createArray('identity'))), createArray())]",
     "foundryUserRole": "53ca6127-db72-4b80-b1b0-d745d6d5456d",
-    "cognitiveServicesUserRole": "a97b65f3-24c7-4388-baec-2e87135dc908",
     "aiGatewayUserRole": "caad7a21-134e-43f4-a550-c5ffc17e051c",
     "deployerId": "[deployer().objectId]",
     "grantExtraPrincipal": "[and(not(empty(parameters('principalId'))), not(equals(parameters('principalId'), variables('deployerId'))))]",
@@ -408,38 +427,10 @@
       "apiVersion": "2026-09-01",
       "name": "[format('{0}/{1}', variables('modelAccountName'), coalesce(tryGet(variables('effectiveModels')[copyIndex()], 'deploymentName'), variables('effectiveModels')[copyIndex()].name))]",
       "sku": {
-        "name": "[coalesce(tryGet(variables('effectiveModels')[copyIndex()], 'sku'), 'GlobalStandard')]",
+        "name": "[coalesce(tryGet(variables('effectiveModels')[copyIndex()], 'sku'), parameters('deploymentType'))]",
         "capacity": "[variables('effectiveModels')[copyIndex()].capacity]"
       },
       "properties": "[union(createObject('model', createObject('format', variables('effectiveModels')[copyIndex()].format, 'name', variables('effectiveModels')[copyIndex()].name, 'version', variables('effectiveModels')[copyIndex()].version)), if(equals(variables('effectiveModels')[copyIndex()].format, 'Anthropic'), createObject('modelProviderData', createObject('organizationName', parameters('organizationName'), 'industry', parameters('industry'), 'countryCode', parameters('countryCode'))), createObject()))]",
-      "dependsOn": [
-        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
-      ]
-    },
-    {
-      "type": "Microsoft.Authorization/roleAssignments",
-      "apiVersion": "2022-04-01",
-      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
-      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), variables('cognitiveServicesUserRole'), variables('deployerId'))]",
-      "properties": {
-        "principalId": "[variables('deployerId')]",
-        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('cognitiveServicesUserRole'))]"
-      },
-      "dependsOn": [
-        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
-      ]
-    },
-    {
-      "condition": "[variables('grantExtraPrincipal')]",
-      "type": "Microsoft.Authorization/roleAssignments",
-      "apiVersion": "2022-04-01",
-      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
-      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), variables('cognitiveServicesUserRole'), parameters('principalId'))]",
-      "properties": {
-        "principalId": "[parameters('principalId')]",
-        "principalType": "[parameters('principalType')]",
-        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('cognitiveServicesUserRole'))]"
-      },
       "dependsOn": [
         "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
       ]
@@ -559,7 +550,7 @@
         "count": "[length(variables('allAliases'))]"
       },
       "type": "Microsoft.ApiManagement/aigateways/workspaces/aliases",
-      "apiVersion": "2025-09-01-preview",
+      "apiVersion": "2026-11-01",
       "name": "[format('{0}/{1}/{2}', variables('gatewayName'), variables('workspaceName'), variables('allAliases')[copyIndex()].name)]",
       "properties": {
         "copy": [
@@ -574,7 +565,8 @@
           }
         ],
         "aliasName": "[variables('allAliases')[copyIndex()].name]",
-        "description": "[variables('allAliases')[copyIndex()].description]"
+        "description": "[variables('allAliases')[copyIndex()].description]",
+        "policies": "[variables('aliasPolicies')]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName'))]",
@@ -655,7 +647,7 @@
         "displayName": "[format('Start here: {0}', variables('gatewayName'))]",
         "category": "workbook",
         "sourceId": "[toLower(resourceGroup().id)]",
-        "serializedData": "[string(createObject('version', 'Notebook/1.0', 'items', createArray(createObject('type', 1, 'name', 'intro', 'content', createObject('json', join(createArray('## Your AI Gateway is ready', '', format('Call models at **{0}** with your Microsoft Entra account. The account that deployed this stack already has access. Give others access with the **AI Gateway User** role.', format('https://{0}/', coalesce(tryGet(tryGet(reference(resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')), '2025-09-01-preview'), 'frontend'), 'defaultHostname'), ''))), '', '```bash', format('TOKEN=$(az account get-access-token --resource {0} --query accessToken -o tsv)', variables('tokenAudience')), format('curl -s {0} -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{1}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', format('{0}default/models/openai/v1/chat/completions', format('https://{0}/', coalesce(tryGet(tryGet(reference(resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')), '2025-09-01-preview'), 'frontend'), 'defaultHostname'), ''))), variables('firstModel')), '```', '', format('The monthly budget is **{0}** in your billing currency.', parameters('monthlyBudget'))), '\n'))), createObject('type', 11, 'name', 'actions', 'content', createObject('version', 'LinkItem/1.0', 'style', 'toolbar', 'links', variables('startHereLinks'))), createObject('type', 3, 'name', 'models', 'content', createObject('version', 'KqlItem/1.0', 'query', string(variables('aliasesQuery')), 'size', 1, 'title', 'Models you can call', 'noDataMessage', 'No models yet. Check that the deployment finished.', 'queryType', 12, 'visualization', 'table')), createObject('type', 9, 'name', 'time', 'content', createObject('version', 'KqlParameterItem/1.0', 'style', 'pills', 'queryType', 0, 'resourceType', 'microsoft.insights/components', 'parameters', createArray(createObject('id', guid(resourceGroup().id, variables('base'), 'start-here-time'), 'version', 'KqlParameterItem/1.0', 'name', 'TimeRange', 'label', 'Time range', 'type', 4, 'isRequired', true(), 'value', createObject('durationMs', 86400000), 'typeSettings', createObject('selectableValues', createArray(createObject('durationMs', 3600000), createObject('durationMs', 86400000), createObject('durationMs', 604800000), createObject('durationMs', json('2592000000'))), 'allowCustom', true()))))), createObject('type', 3, 'name', 'tokens', 'customWidth', '50', 'content', union(variables('logsItem'), createObject('query', format('{0} | summarize Tokens = sum(Tokens) by bin(timestamp, {{TimeRange:grain}}), Model | render timechart', variables('usageBase')), 'title', 'Tokens by model', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'timechart'))), createObject('type', 3, 'name', 'failures', 'customWidth', '50', 'content', union(variables('logsItem'), createObject('query', 'requests | where name has \"/default/models/\" | summarize Calls = count(), Failed = countif(success == false) by bin(timestamp, {TimeRange:grain}) | render timechart', 'title', 'Calls and failures', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'timechart'))), createObject('type', 3, 'name', 'calls', 'content', union(variables('logsItem'), createObject('query', format('{0} | summarize Calls = count(), Failed = countif(success == false), Tokens = sum(Tokens), AvgMs = round(avg(duration), 0) by Model, Operation = name | order by Calls desc', variables('usageBase')), 'title', 'Calls by model', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'table')))), 'isLocked', false(), 'fallbackResourceIds', createArray(resourceGroup().id)))]",
+        "serializedData": "[string(createObject('version', 'Notebook/1.0', 'items', createArray(createObject('type', 1, 'name', 'intro', 'content', createObject('json', join(createArray('## Your AI Gateway is ready', '', format('Call models at **{0}** with your Microsoft Entra account. The account that deployed this stack already has access. Give others access with the **AI Gateway User** role.', format('https://{0}/', coalesce(tryGet(tryGet(reference(resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')), '2025-09-01-preview'), 'frontend'), 'defaultHostname'), ''))), '', '```bash', format('TOKEN=$(az account get-access-token --resource {0} --query accessToken -o tsv)', variables('tokenAudience')), format('curl -s {0} -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{1}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', format('{0}default/models/openai/v1/chat/completions', format('https://{0}/', coalesce(tryGet(tryGet(reference(resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')), '2025-09-01-preview'), 'frontend'), 'defaultHostname'), ''))), variables('firstModel')), '```', '', format('The monthly budget is **{0}** in your billing currency.{1}', parameters('monthlyBudget'), if(greater(parameters('tokensPerCallerPerDay'), 0), format(' Each caller may use **{0}** tokens a day per model; over that, calls return 429 until the limit resets.', parameters('tokensPerCallerPerDay')), ''))), '\n'))), createObject('type', 11, 'name', 'actions', 'content', createObject('version', 'LinkItem/1.0', 'style', 'toolbar', 'links', variables('startHereLinks'))), createObject('type', 3, 'name', 'models', 'content', createObject('version', 'KqlItem/1.0', 'query', string(variables('aliasesQuery')), 'size', 1, 'title', 'Models you can call', 'noDataMessage', 'No models yet. Check that the deployment finished.', 'queryType', 12, 'visualization', 'table')), createObject('type', 9, 'name', 'time', 'content', createObject('version', 'KqlParameterItem/1.0', 'style', 'pills', 'queryType', 0, 'resourceType', 'microsoft.insights/components', 'parameters', createArray(createObject('id', guid(resourceGroup().id, variables('base'), 'start-here-time'), 'version', 'KqlParameterItem/1.0', 'name', 'TimeRange', 'label', 'Time range', 'type', 4, 'isRequired', true(), 'value', createObject('durationMs', 86400000), 'typeSettings', createObject('selectableValues', createArray(createObject('durationMs', 3600000), createObject('durationMs', 86400000), createObject('durationMs', 604800000), createObject('durationMs', json('2592000000'))), 'allowCustom', true()))))), createObject('type', 3, 'name', 'tokens', 'customWidth', '50', 'content', union(variables('logsItem'), createObject('query', format('{0} | summarize Tokens = sum(Tokens) by bin(timestamp, {{TimeRange:grain}}), Model | render timechart', variables('usageBase')), 'title', 'Tokens by model', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'timechart'))), createObject('type', 3, 'name', 'failures', 'customWidth', '50', 'content', union(variables('logsItem'), createObject('query', 'requests | where name has \"/default/models/\" | summarize Calls = count(), Failed = countif(success == false) by bin(timestamp, {TimeRange:grain}) | render timechart', 'title', 'Calls and failures', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'timechart'))), createObject('type', 3, 'name', 'calls', 'content', union(variables('logsItem'), createObject('query', format('{0} | summarize Calls = count(), Failed = countif(success == false), Tokens = sum(Tokens), AvgMs = round(avg(duration), 0) by Model, Operation = name | order by Calls desc', variables('usageBase')), 'title', 'Calls by model', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'table')))), 'isLocked', false(), 'fallbackResourceIds', createArray(resourceGroup().id)))]",
         "version": "Notebook/1.0"
       },
       "dependsOn": [
@@ -744,6 +736,21 @@
     "grantAccessCommand": {
       "type": "string",
       "value": "[format('az role assignment create --role \"AI Gateway User\" --assignee <object-id> --scope {0}', resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')))]"
+    },
+    "deploymentType": {
+      "type": "string",
+      "value": "[parameters('deploymentType')]"
+    },
+    "tokensPerCallerPerDay": {
+      "type": "int",
+      "value": "[parameters('tokensPerCallerPerDay')]"
+    },
+    "setCostLimitCommand": {
+      "type": "string",
+      "metadata": {
+        "description": "Command that caps each caller's estimated model spend at monthlyBudget US dollars a month. It replaces any existing workspace policies."
+      },
+      "value": "[format('az rest --method patch --url \"{0}/workspaces/{1}?api-version=2026-11-01\" --body ''{{\"properties\":{{\"policies\":[{{\"type\":\"costLimit\",\"scope\":\"workspace\",\"id\":\"monthly-per-caller\",\"amount\":{2},\"period\":\"month\",\"counterKey\":[\"identity\"]}}]}}}}''', resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')), variables('workspaceName'), parameters('monthlyBudget'))]"
     },
     "gatewayAppInsightsName": {
       "type": "string",
