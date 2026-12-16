@@ -43,6 +43,14 @@ param entraAudience string
 @description('Tokens (input plus output) each caller may use per month, enforced by Envoy Gateway\'s global rate limit keyed on the caller\'s Entra object ID.')
 param userMonthlyTokens int = 20000000
 
+@minValue(1)
+@description('Requests each caller may send per minute (all models together).')
+param userRequestsPerMinute int = 60
+
+@minValue(1)
+@description('Tokens (input plus output) each caller may use per minute (all models together), so one caller can\'t use up a deployment\'s tokens-per-minute quota for everyone. Each default deployment has 20,000 tokens per minute (capacity 20).')
+param userTokensPerMinute int = 10000
+
 @description('Kubernetes version for AKS.')
 param kubernetesVersion string = '1.36'
 
@@ -73,8 +81,23 @@ param gatewayDnsLabel string = ''
 @description('Monthly budget for this resource group, in the billing currency. Alerts fire at 80% of actual spend and 100% of forecast spend.')
 param monthlyBudget int = 600
 
-@description('Optional email address for budget alerts. Resource group owners are always notified.')
-param budgetAlertEmail string = ''
+@description('Email address for operational alerts (gateway availability, certificate expiry, Foundry 401 and 429, rate limit service errors) and budget alerts. Resource group owners also get budget alerts.')
+param alertEmail string
+
+@allowed([
+  'Monday'
+  'Tuesday'
+  'Wednesday'
+  'Thursday'
+  'Friday'
+  'Saturday'
+  'Sunday'
+])
+@description('Day of the weekly maintenance window in which AKS applies Kubernetes patch upgrades and node image updates.')
+param maintenanceDay string = 'Sunday'
+
+@description('Start of the weekly maintenance window, HH:mm in UTC. The window lasts 4 hours.')
+param maintenanceStartTime string = '02:00'
 
 @description('First day of the budget period. Pass the original start date when you redeploy in a later month.')
 param budgetStartDate string = utcNow('yyyy-MM-01')
@@ -94,7 +117,8 @@ var gatewayNamespace = 'agent-router'
 var tokenMinterServiceAccount = 'foundry-token-minter'
 
 // Role definition IDs.
-var cognitiveServicesUserRole = 'a97b65f3-24c7-4388-baec-2e87135dc908'
+// Cognitive Services OpenAI User: OpenAI inference data actions only (no other Foundry APIs).
+var cognitiveServicesOpenAiUserRole = '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
 var networkContributorRole = '4d97b98b-1d4f-4787-a291-c67834d212e7'
 var aksRbacClusterAdminRole = 'b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b'
 
@@ -397,6 +421,35 @@ resource deployerClusterAdmin 'Microsoft.Authorization/roleAssignments@2022-04-0
   }
 }
 
+// Weekly maintenance window for both auto-upgrade channels (Kubernetes patches, node images).
+var maintenanceWindow = {
+  schedule: {
+    weekly: {
+      intervalWeeks: 1
+      dayOfWeek: maintenanceDay
+    }
+  }
+  durationHours: 4
+  utcOffset: '+00:00'
+  startTime: maintenanceStartTime
+}
+
+resource upgradeWindow 'Microsoft.ContainerService/managedClusters/maintenanceConfigurations@2026-06-01' = {
+  parent: cluster
+  name: 'aksManagedAutoUpgradeSchedule'
+  properties: {
+    maintenanceWindow: maintenanceWindow
+  }
+}
+
+resource nodeOsWindow 'Microsoft.ContainerService/managedClusters/maintenanceConfigurations@2026-06-01' = {
+  parent: cluster
+  name: 'aksManagedNodeOSUpgradeSchedule'
+  properties: {
+    maintenanceWindow: maintenanceWindow
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Foundry credential: a user-assigned identity that a Kubernetes service account can act as (workload
 // identity federation). The token minter CronJob uses it to get Entra tokens for Foundry.
@@ -421,18 +474,193 @@ resource minterFederation 'Microsoft.ManagedIdentity/userAssignedIdentities/fede
 
 resource minterFoundryUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: modelAccount
-  name: guid(modelAccount.id, minterIdentity.id, cognitiveServicesUserRole)
+  name: guid(modelAccount.id, minterIdentity.id, cognitiveServicesOpenAiUserRole)
   properties: {
     principalId: minterIdentity.properties.principalId
     principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', cognitiveServicesUserRole)
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', cognitiveServicesOpenAiUserRole)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Alerting: one action group; an availability test on the public endpoint (expects 401 without a token,
+// and a certificate valid for 14 more days); a log alert on the gateway's access logs.
+// ---------------------------------------------------------------------------
+// Application Insights tables keep 90 days, which Log Analytics doesn't charge for.
+var appInsightsTables = [
+  'AppTraces'
+  'AppDependencies'
+  'AppRequests'
+  'AppMetrics'
+  'AppExceptions'
+  'AppAvailabilityResults'
+]
+
+@batchSize(1)
+resource appTableRetention 'Microsoft.OperationalInsights/workspaces/tables@2023-09-01' = [for t in appInsightsTables: {
+  parent: logs
+  name: t
+  properties: {
+    retentionInDays: 90
+    totalRetentionInDays: 90
+  }
+  dependsOn: [
+    insights
+  ]
+}]
+
+resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
+  name: 'ag-gateway-${base}'
+  location: 'global'
+  tags: tags
+  properties: {
+    groupShortName: 'agentrouter'
+    enabled: true
+    emailReceivers: [
+      {
+        name: 'operator'
+        emailAddress: alertEmail
+        useCommonAlertSchema: true
+      }
+    ]
+  }
+}
+
+// Calls the gateway without a token from three US locations every 15 minutes. 401 means Envoy is up and
+// checking tokens; the test also fails when the TLS certificate has fewer than 14 days left.
+resource gatewayTest 'Microsoft.Insights/webtests@2022-06-15' = {
+  name: 'webtest-gateway-${base}'
+  location: location
+  kind: 'standard'
+  tags: union(tags, {
+    'hidden-link:${insights.id}': 'Resource'
+  })
+  properties: {
+    SyntheticMonitorId: 'webtest-gateway-${base}'
+    Name: 'Gateway answers 401 without a token; certificate valid 14+ days'
+    Enabled: true
+    Frequency: 900
+    Timeout: 30
+    Kind: 'standard'
+    RetryEnabled: true
+    Locations: [
+      { Id: 'us-va-ash-azr' }
+      { Id: 'us-tx-sn1-azr' }
+      { Id: 'us-il-ch1-azr' }
+    ]
+    Request: {
+      RequestUrl: '${gatewayUrl}/v1/models'
+      HttpVerb: 'GET'
+      ParseDependentRequests: false
+    }
+    ValidationRules: {
+      ExpectedHttpStatusCode: 401
+      IgnoreHttpStatusCode: false
+      SSLCheck: true
+      SSLCertRemainingLifetimeCheck: 14
+    }
+  }
+}
+
+resource gatewayTestAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'alert-gateway-availability-${base}'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'The gateway failed its availability test (not answering 401 without a token, or TLS certificate expiring within 14 days) from at least 2 of 3 locations.'
+    severity: 1
+    enabled: true
+    scopes: [
+      gatewayTest.id
+      insights.id
+    ]
+    evaluationFrequency: 'PT5M'
+    windowSize: 'PT15M'
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.WebtestLocationAvailabilityCriteria'
+      webTestId: gatewayTest.id
+      componentId: insights.id
+      failedLocationCount: 2
+    }
+    actions: [
+      {
+        actionGroupId: actionGroup.id
+      }
+    ]
+  }
+}
+
+// Access-log conditions that need an operator: Foundry rejecting the minted token, the rate limit
+// service failing (requests fail closed with 500), and Foundry throttling a deployment. See the README's
+// triage table.
+var accessLogAlertQuery = '''
+AppTraces
+| where AppRoleName == "agent-router-envoy"
+| extend status = toint(Properties.status), rflags = tostring(Properties.response_flags), upstream = tostring(Properties.upstream_host)
+// Envoy logs empty fields as "-". A response with an upstream host came from Foundry.
+| extend from_foundry = upstream !in ("", "-")
+| extend cause = case(
+    status == 401 and from_foundry, "Foundry 401: minted token expired or Foundry role missing",
+    status == 500 and rflags has "RLSE", "Rate limit service error: requests fail closed",
+    status == 429 and from_foundry, "Foundry 429: deployment quota exhausted",
+    "")
+| where isnotempty(cause)
+| project TimeGenerated, cause, status, rflags, upstream
+'''
+
+resource accessLogAlert 'Microsoft.Insights/scheduledQueryRules@2023-12-01' = {
+  name: 'alert-gateway-errors-${base}'
+  location: location
+  tags: tags
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'Agent Router: Foundry 401, rate limit service errors, Foundry 429'
+    description: 'Fires on any Foundry 401 (minted token), 500 with response flag RLSE (rate limit service), or Foundry 429 in the access logs. Dimension cause says which.'
+    severity: 2
+    enabled: true
+    evaluationFrequency: 'PT5M'
+    windowSize: 'PT5M'
+    scopes: [
+      logs.id
+    ]
+    criteria: {
+      allOf: [
+        {
+          query: accessLogAlertQuery
+          timeAggregation: 'Count'
+          operator: 'GreaterThan'
+          threshold: 0
+          dimensions: [
+            {
+              name: 'cause'
+              operator: 'Include'
+              values: [
+                '*'
+              ]
+            }
+          ]
+          failingPeriods: {
+            numberOfEvaluationPeriods: 1
+            minFailingPeriodsToAlert: 1
+          }
+        }
+      ]
+    }
+    autoMitigate: true
+    actions: {
+      actionGroups: [
+        actionGroup.id
+      ]
+    }
   }
 }
 
 // ---------------------------------------------------------------------------
 // Budget: monthly cost alerts for the resource group.
 // ---------------------------------------------------------------------------
-var budgetContactEmails = empty(budgetAlertEmail) ? [] : [budgetAlertEmail]
+var budgetContactEmails = [
+  alertEmail
+]
 
 resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
   name: 'budget-${base}'
@@ -494,6 +722,8 @@ output clusterSettings object = {
   ENTRA_TENANT_ID: tenant().tenantId
   ENTRA_AUDIENCE: entraAudience
   USER_MONTHLY_TOKENS: string(userMonthlyTokens)
+  USER_REQUESTS_PER_MINUTE: string(userRequestsPerMinute)
+  USER_TOKENS_PER_MINUTE: string(userTokensPerMinute)
   TOKEN_MINTER_SERVICE_ACCOUNT: tokenMinterServiceAccount
   TOKEN_MINTER_CLIENT_ID: minterIdentity.properties.clientId
 }

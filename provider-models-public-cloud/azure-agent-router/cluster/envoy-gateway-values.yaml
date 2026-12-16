@@ -14,6 +14,9 @@ config:
       type: Kubernetes
       kubernetes:
         rateLimitDeployment:
+          # Changed: two rate limit service replicas (stateless; counters live in Redis), so a node drain
+          # doesn't stop traffic while failClosed is on.
+          replicas: 2
           patch:
             type: StrategicMerge
             value:
@@ -23,9 +26,11 @@ config:
                     containers:
                       - imagePullPolicy: IfNotPresent
                         name: envoy-ratelimit
-                        # Changed: the addon pins 60d8e81b, which has no MONTH unit. Agent Router v1.3.0
-                        # release notes name 63c7e9cc (its CI image) for WEEK, MONTH and YEAR windows.
-                        image: docker.io/envoyproxy/ratelimit:63c7e9cc
+                        # Changed: the addon pins 60d8e81b, which has no MONTH unit. envoyproxy/ratelimit has
+                        # published no release tag since v1.4.0 (2020), only commit tags; a7a61514 is the
+                        # image the Envoy Gateway v1.10.1 release itself ships (newer than 63c7e9cc, which
+                        # Agent Router v1.3.0's notes name). Pinned by digest.
+                        image: docker.io/envoyproxy/ratelimit:a7a61514@sha256:0277b070ac7c1856d7bf430cecc413d84d7cb2023443e8560aaa12d30aba6e55
                         env:
                           # Changed: count MONTH limits per calendar month (UTC). Without it the
                           # window is a fixed 30 days aligned to the Unix epoch.
@@ -35,6 +40,9 @@ config:
       enableEnvoyPatchPolicy: true
       # Required: Backend API for AI service backends.
       enableBackend: true
+      # Changed: Lua EnvoyExtensionPolicies (cluster/policies.yaml blocks background Responses requests).
+      # With Lua off, Envoy Gateway rejects that policy and answers 500 on every route it targets.
+      enableLua: true
     # Required: Agent Router fine-tunes the xDS that Envoy Gateway generates.
     extensionManager:
       hooks:
