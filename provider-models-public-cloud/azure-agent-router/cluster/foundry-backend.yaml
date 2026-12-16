@@ -1,0 +1,60 @@
+# Foundry as an OpenAI-compatible backend. Inside the virtual network <account>.openai.azure.com resolves
+# to the private endpoint. install.sh replaces __NAMESPACE__ and __FOUNDRY_HOST__, and writes the
+# AIGatewayRoute (one rule per model) separately.
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIServiceBackend
+metadata:
+  name: foundry
+  namespace: __NAMESPACE__
+spec:
+  # Foundry's OpenAI v1 API: /openai/v1/chat/completions, /openai/v1/responses, /openai/v1/embeddings.
+  schema:
+    name: OpenAI
+    prefix: /openai/v1
+  backendRef:
+    name: foundry
+    kind: Backend
+    group: gateway.envoyproxy.io
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: foundry
+  namespace: __NAMESPACE__
+spec:
+  endpoints:
+    - fqdn:
+        hostname: __FOUNDRY_HOST__
+        port: 443
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: foundry-tls
+  namespace: __NAMESPACE__
+spec:
+  targetRefs:
+    - group: gateway.envoyproxy.io
+      kind: Backend
+      name: foundry
+  validation:
+    wellKnownCACertificates: System
+    hostname: __FOUNDRY_HOST__
+---
+# Sends the Entra token that the minter CronJob keeps in Secret foundry-token as
+# "Authorization: Bearer <token>". Replace with type AzureCredentials and workload identity once
+# Agent Router supports it (agent-router issue #2375).
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: BackendSecurityPolicy
+metadata:
+  name: foundry-entra-token
+  namespace: __NAMESPACE__
+spec:
+  targetRefs:
+    - group: aigateway.envoyproxy.io
+      kind: AIServiceBackend
+      name: foundry
+  type: APIKey
+  apiKey:
+    secretRef:
+      name: foundry-token
