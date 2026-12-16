@@ -31,13 +31,40 @@ render() {
   m=${m//__TENANT_ID__/$ENTRA_TENANT_ID}
   m=${m//__AUDIENCE__/$ENTRA_AUDIENCE}
   m=${m//__USER_MONTHLY_TOKENS__/$USER_MONTHLY_TOKENS}
+  m=${m//__USER_REQUESTS_PER_MINUTE__/$USER_REQUESTS_PER_MINUTE}
+  m=${m//__USER_TOKENS_PER_MINUTE__/$USER_TOKENS_PER_MINUTE}
   m=${m//__SERVICE_ACCOUNT__/$TOKEN_MINTER_SERVICE_ACCOUNT}
   m=${m//__CLIENT_ID__/$TOKEN_MINTER_CLIENT_ID}
   printf '%s\n' "$m"
 }
 
+# Namespaces this script owns run only pods that meet the "restricted" Pod Security Standard.
 ensure_namespace() {
   kubectl create namespace "$1" --dry-run=client -o yaml | kubectl apply -f -
+  kubectl label namespace "$1" pod-security.kubernetes.io/enforce=restricted --overwrite
+}
+
+# Waits for a Job; exits as soon as one of its pods fails, printing the logs, rather than waiting out
+# the timeout.
+wait_job() {
+  local ns=$1 job=$2 i succeeded failed
+  for ((i = 0; i < 100; i++)); do
+    succeeded=$(kubectl -n "$ns" get job "$job" -o jsonpath='{.status.succeeded}')
+    failed=$(kubectl -n "$ns" get job "$job" -o jsonpath='{.status.failed}')
+    if [[ ${succeeded:-0} -ge 1 ]]; then
+      kubectl -n "$ns" logs "job/$job"
+      return 0
+    fi
+    if [[ ${failed:-0} -ge 1 ]]; then
+      echo "Job $job failed:" >&2
+      kubectl -n "$ns" logs "job/$job" >&2 || true
+      kubectl -n "$ns" delete job "$job" >&2
+      return 1
+    fi
+    sleep 3
+  done
+  echo "Job $job did not finish in 5 minutes" >&2
+  return 1
 }
 
 step() { printf '\n==> %s\n' "$*"; }
@@ -47,8 +74,16 @@ kubectl apply -f redis.yaml
 kubectl -n redis-system rollout status statefulset/redis --timeout=300s
 
 step "Envoy Gateway ${EG_VERSION}"
+eg_config() { kubectl -n envoy-gateway-system get configmap envoy-gateway-config -o jsonpath='{.data}' 2>/dev/null || true; }
+eg_config_before=$(eg_config)
 helm upgrade -i eg oci://docker.io/envoyproxy/gateway-helm --version "$EG_VERSION" \
   -n envoy-gateway-system --create-namespace -f envoy-gateway-values.yaml --wait --timeout 10m
+# Envoy Gateway reads its configuration (rate limit image, replicas, failClosed) only at startup.
+if [[ -n $eg_config_before && $(eg_config) != "$eg_config_before" ]]; then
+  echo "Envoy Gateway configuration changed; restarting the controller"
+  kubectl -n envoy-gateway-system rollout restart deployment/envoy-gateway
+  kubectl -n envoy-gateway-system rollout status deployment/envoy-gateway --timeout=300s
+fi
 
 step "Agent Router ${AGENT_ROUTER_VERSION}"
 helm upgrade -i aieg-crd oci://docker.io/envoyproxy/ai-gateway-crds-helm --version "$AGENT_ROUTER_VERSION" \
@@ -84,11 +119,12 @@ kubectl -n "$NS" create configmap token-minter --from-file=token_minter.py --dry
 render token-minter.yaml | kubectl apply -f -
 kubectl -n "$NS" delete job foundry-token-minter-install --ignore-not-found
 kubectl -n "$NS" create job foundry-token-minter-install --from=cronjob/foundry-token-minter
-kubectl -n "$NS" wait job/foundry-token-minter-install --for=condition=Complete --timeout=300s
-kubectl -n "$NS" logs job/foundry-token-minter-install
+wait_job "$NS" foundry-token-minter-install
 
-step "Gateway, Foundry backend, route and policies"
+step "Gateway, policies, Foundry backend and route"
 render gateway.yaml | kubectl apply -f -
+# Policies first: the route must never exist without sign-in and limits.
+render policies.yaml | kubectl apply -f -
 render foundry-backend.yaml | kubectl apply -f -
 {
   cat <<EOF
@@ -130,13 +166,12 @@ EOF
       type: TotalToken
 EOF
 } | kubectl apply -f -
-render policies.yaml | kubectl apply -f -
 
 step "Waiting for the gateway and its certificate"
 kubectl -n "$NS" wait gateway/agent-router --for=condition=Programmed --timeout=600s
 kubectl -n "$NS" wait certificate/gateway-tls --for=condition=Ready --timeout=600s
 
 step "Status"
-kubectl -n "$NS" get gateway,aigatewayroute,aiservicebackend,backendsecuritypolicy,securitypolicy,backendtrafficpolicy,certificate
+kubectl -n "$NS" get gateway,aigatewayroute,aiservicebackend,backendsecuritypolicy,securitypolicy,backendtrafficpolicy,clienttrafficpolicy,envoyextensionpolicy,certificate
 kubectl -n envoy-gateway-system get pods -o wide
 echo "Gateway: https://${GATEWAY_HOST}/v1"
