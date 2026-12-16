@@ -112,6 +112,8 @@ Redeploy into the same resource group to update the stack. Azure cannot change a
 - Ensure you have the **Owner** role, or **Contributor** plus **User Access Administrator**, on the target resource group. The template creates role assignments.
 - Select **East US 2** or **Sweden Central**.
 - Choose where requests are processed with `deploymentType`. `GlobalStandard` (the default) can process requests in any Azure region. `DataZoneStandard` keeps processing in the data zone of the region: the United States for East US 2 and the European Union for Sweden Central. Every default model supports both; Claude supports Data Zone in East US 2 only.
+- Check that nobody holds a Foundry data-plane role (Foundry User, Cognitive Services User, Cognitive Services OpenAI User, Azure AI User) at the **subscription or management group** scope. Inherited roles reach this Foundry account too and let callers bypass the gateway; the template can't remove them.
+  `az role assignment list --scope /subscriptions/<id> --query "[?contains(roleDefinitionName,'Foundry') || contains(roleDefinitionName,'Cognitive Services')]"`
 - Check your quota for each model and deployment type in the target region. Lower the capacity or deselect models if quota is insufficient.
 
 ## Deploy with the Azure CLI

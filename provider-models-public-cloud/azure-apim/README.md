@@ -17,7 +17,7 @@ Use the [Azure AI Gateway template](../azure/README.md) unless you need what onl
 
 ## How access works
 
-- **Inbound:** callers send a subscription key in the `api-key` header and a Microsoft Entra token from this tenant for `entraAudience` in the `Authorization: Bearer` header. API Management rejects calls without both (`validate-azure-ad-token`). The default audience, `https://cognitiveservices.azure.com`, works with `az account get-access-token`. For production, register an app for this API and set `entraAudience` to its Application ID URI.
+- **Inbound:** callers send a subscription key in the `api-key` header and a Microsoft Entra token from this tenant for `entraAudience` in the `Authorization: Bearer` header. API Management rejects calls without both (`validate-azure-ad-token`). The default audience, `https://cognitiveservices.azure.com`, works with `az account get-access-token`. For production, set `entraAudience` to an app registration for this API: see [Microsoft Entra ID app registration](#microsoft-entra-id-app-registration).
 - **Outbound:** API Management authenticates to Foundry with its managed identity, which holds the Cognitive Services User role. No user gets a role on the Foundry account, so the gateway is the only way in.
 
 ```bash
@@ -25,6 +25,43 @@ TOKEN=$(az account get-access-token --resource https://cognitiveservices.azure.c
 curl -s "<gatewayUrl>/openai/v1/chat/completions" \
   -H "api-key: <your key>" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+## Microsoft Entra ID app registration
+
+API Management accepts a caller only if, as well as a subscription key, they send an Entra token from this tenant that carries the audience `entraAudience`.
+
+The default audience, `https://cognitiveservices.azure.com`, works without setup: any user, service principal or managed identity in the tenant can get a token for it. Use it only for tests. For production, use an app registration that represents this API. You can reuse an existing one, such as the app behind an approved LiteLLM sign-in.
+
+### What the app registration needs
+
+| Setting | Value | Why |
+|---|---|---|
+| Supported account types | This organization only | Tokens must come from your tenant |
+| Application ID URI (Expose an API) | `api://<client-id>` | Becomes `entraAudience` |
+| Scope (Expose an API → Add a scope) | `user_impersonation`, who can consent: admins and users | Lets clients request delegated tokens for the API. An app with no scope fails with `AADSTS65001` for every command-line client |
+| Authorized client applications | Microsoft Azure CLI, `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, for that scope | `az account get-access-token --resource api://<client-id>`, which Claude Code's `apiKeyHelper` and Codex's auth command run, works without a consent prompt |
+| Enterprise application → Properties → Assignment required | Yes (recommended) | Only assigned users and groups can get a token, so access is granted by assignment |
+| App roles (optional) | For example `llm.user` for users; a role allowing *Applications* for workloads | Grant service principals and managed identities access, and filter callers by role later |
+
+Then deploy with `entraAudience=api://<client-id>`. The Azure CLI requests v1 tokens, whose audience is the Application ID URI. If your clients request v2 tokens (`requestedAccessTokenVersion: 2`), the audience is the client ID itself, so use that instead.
+
+### Permissions needed to set this up
+
+| Task | Entra role (or ownership) |
+|---|---|
+| Create the app registration | Application Developer, or any user if the tenant allows users to register applications |
+| Expose an API, add the scope and pre-authorize the Azure CLI | Owner of the app registration, or Application Administrator / Cloud Application Administrator |
+| Require assignment; assign users and groups | Owner of the enterprise application, or Cloud Application Administrator. Assigning groups needs Microsoft Entra ID P1 or P2 |
+| Grant tenant-wide admin consent (only if you don't pre-authorize clients) | Cloud Application Administrator, Application Administrator, or Privileged Role Administrator |
+| Deploy the template | Owner, or Contributor plus User Access Administrator, on the resource group (the template creates role assignments). The app registration itself needs no Azure role |
+
+Changes to an app that another service uses, such as adding a scope or pre-authorized client, are additive. They don't affect that service's existing sign-in.
+
+### Check it
+
+```bash
+az account get-access-token --resource api://<client-id> --query accessToken -o tsv   # AADSTS65001 = scope or pre-authorization missing
 ```
 
 ## Limits
@@ -42,6 +79,8 @@ A caller over a token quota gets `403` until the next month. Responses carry `x-
 - You need **Owner**, or **Contributor** plus **User Access Administrator**, on the resource group.
 - Select **East US 2** or **Sweden Central**. Set `deploymentType` to `DataZoneStandard` to keep processing in the region's data zone (United States or European Union); the default `GlobalStandard` can process requests in any Azure region.
 - `publisherEmail` is required.
+- Check that nobody holds a Foundry data-plane role (Foundry User, Cognitive Services User, Cognitive Services OpenAI User, Azure AI User) at the **subscription or management group** scope. Inherited roles reach this Foundry account too and let callers bypass the gateway; the template can't remove them.
+  `az role assignment list --scope /subscriptions/<id> --query "[?contains(roleDefinitionName,'Foundry') || contains(roleDefinitionName,'Cognitive Services')]"`
 
 ```bash
 az group create -n rg-sovai-apim -l eastus2
