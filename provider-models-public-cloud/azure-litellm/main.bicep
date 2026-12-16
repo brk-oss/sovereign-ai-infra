@@ -942,6 +942,13 @@ resource litellm 'Microsoft.App/containerApps@2025-01-01' = {
               periodSeconds: 10
               failureThreshold: 30
             }
+            {
+              type: 'Readiness'
+              tcpSocket: {
+                port: 8787
+              }
+              periodSeconds: 15
+            }
           ]
         }
       ]
