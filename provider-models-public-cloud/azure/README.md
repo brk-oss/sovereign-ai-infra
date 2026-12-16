@@ -10,9 +10,9 @@ Select **Deploy to Azure** to open the Azure portal form. In the form, choose th
 
 | Resource | Purpose |
 |---|---|
-| AI Gateway (Standard, preview) | Provides one endpoint for all models, Microsoft Entra ID access control, and aliases with failover |
+| AI Gateway (Standard) | Provides one endpoint for all models, Microsoft Entra ID access control, aliases with failover, and a daily token limit per caller |
 | Connector gateway with the same name | Connects the gateway to the [AI Gateway portal](https://ai.gateway.azure.com/ai-gateways) |
-| Azure AI Services account (Foundry) | Hosts model deployments with local keys disabled |
+| Azure AI Services account (Foundry) | Hosts model deployments (Global or Data Zone) with local keys disabled; only the gateway can call it |
 | Application Insights | Records gateway traces |
 | Log Analytics workspace | Stores trace data |
 | Workbook "Start here" | Shows live models, token usage, failures, and resource links in the Azure portal |
@@ -44,6 +44,7 @@ Check the deployment **Outputs** in the Azure portal for connection values:
 | `startHere` | URL of the Start here workbook in the Azure portal |
 | `aiGatewayPortalUrl`, `azurePortalUrl` | URLs to manage the gateway |
 | `grantAccessCommand` | Command to grant access to another user, group, or app |
+| `setCostLimitCommand` | Command that caps each caller's estimated model spend per month (see [Limits](#limits)) |
 
 Call a model with Microsoft Entra ID (recommended):
 
@@ -78,6 +79,13 @@ Open <https://ai.gateway.azure.com/ai-gateways> to view the gateways you can acc
 
 - **Inbound:** Callers authenticate with a Microsoft Entra ID token for `https://azure-api.net/aigateway`. They must hold an AI Gateway role (`AI Gateway User`, `AI Gateway Models User`, or `AI Gateway Tools User`).
 - **Outbound:** The gateway authenticates to Foundry with its system-assigned managed identity, which holds the Foundry User role. No provider keys are stored.
+- **No direct access:** No user gets a role on the Foundry account, and its local keys are disabled. The gateway is the only way to call the models, so every call is authenticated, limited and traced.
+
+## Limits
+
+Each model alias has a token limit: every caller may use `tokensPerCallerPerDay` tokens (prompt plus completion, default 1,000,000) per day through each alias. Callers are counted by identity. A caller over the limit gets `429` until the limit resets. Set `tokensPerCallerPerDay` to `0` to turn it off.
+
+The Cost Management budget only alerts. To stop spend, run `setCostLimitCommand`: it adds a workspace cost limit that stops new requests once a caller's estimated model spend reaches `monthlyBudget` US dollars in a month. Edit the amount in the command to change it. The command replaces any existing workspace policies.
 
 ## Traces
 
@@ -102,8 +110,9 @@ Redeploy into the same resource group to update the stack. Azure cannot change a
 ## Before you deploy
 
 - Ensure you have the **Owner** role, or **Contributor** plus **User Access Administrator**, on the target resource group. The template creates role assignments.
-- Select **East US 2** or **Sweden Central**, where AI Gateway is in preview.
-- Check your Global Standard quota for each model in the target region. Lower the capacity or deselect models if quota is insufficient.
+- Select **East US 2** or **Sweden Central**.
+- Choose where requests are processed with `deploymentType`. `GlobalStandard` (the default) can process requests in any Azure region. `DataZoneStandard` keeps processing in the data zone of the region: the United States for East US 2 and the European Union for Sweden Central. Every default model supports both; Claude supports Data Zone in East US 2 only.
+- Check your quota for each model and deployment type in the target region. Lower the capacity or deselect models if quota is insufficient.
 
 ## Deploy with the Azure CLI
 
@@ -112,7 +121,7 @@ az group create -n rg-sovai-provider-cloud -l eastus2
 az deployment group create -g rg-sovai-provider-cloud -f main.bicep
 ```
 
-Optional parameters: `selectedModels` (for example, `["gpt-6.1-sol","decision-1"]`), `capacityOverride`, `principalId`, `payloadCapture`, or a custom `models` list.
+Optional parameters: `selectedModels` (for example, `["gpt-6.1-sol","decision-1"]`), `deploymentType` (`GlobalStandard` or `DataZoneStandard`), `capacityOverride`, `tokensPerCallerPerDay`, `principalId`, `payloadCapture`, or a custom `models` list.
 
 Compile `azuredeploy.json` from `main.bicep`:
 
@@ -126,6 +135,8 @@ Add entries with `format: Anthropic` to `models`, for example `{ "name": "claude
 
 Your subscription must be enabled for the Anthropic offer in Azure Marketplace. If deployment fails with `MarketplaceSubscriptionCannotBeCompleted`, ask Microsoft to allowlist the subscription. Call Claude models with the Anthropic Messages protocol at `<aiGatewayEndpoint>default/models/anthropic/v1/messages`.
 
-## Preview status
+## Pricing
 
-AI Gateway is in public preview. Preview services have no SLA, and their APIs and pricing can change. Review the preview terms before production use.
+Azure AI Gateway became generally available on 17 November 2026. It is free for up to 10,000 requests a month per subscription. Above that it costs $500 a month per gateway, which includes 10 million requests, plus $20 per additional million. Paid billing starts on 1 January 2027. See the [announcement](https://techcommunity.microsoft.com/blog/integrationsonazureblog/azure-ai-gateway-is-now-generally-available-ship-faster-stay-in-control/4572644). Model usage in Foundry is billed separately.
+
+The template creates the gateway, model registrations and telemetry with the `2025-09-01-preview` API, and the aliases with the GA `2026-11-01` API, which adds inline policies such as the token limit.

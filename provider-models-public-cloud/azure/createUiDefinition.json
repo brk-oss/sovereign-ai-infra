@@ -59,7 +59,7 @@
             "type": "Microsoft.Common.InfoBox",
             "options": {
               "style": "Info",
-              "text": "Each selected model gets a Global Standard deployment in Foundry. Gateway models are callable by name, and gpt-latest fails over from gpt-6.1-sol to gpt-6-sol. Check your Global Standard quota for each model in the selected region."
+              "text": "Each selected model gets a Foundry deployment of the type you choose below. Gateway models are callable by name, and gpt-latest fails over from gpt-6.1-sol to gpt-6-sol. Check your quota for each model and deployment type in the selected region."
             }
           },
           {
@@ -119,11 +119,30 @@
             }
           },
           {
+            "name": "deploymentType",
+            "type": "Microsoft.Common.OptionsGroup",
+            "label": "Where requests are processed",
+            "defaultValue": "Global",
+            "toolTip": "Global Standard can process requests in any Azure region. Data Zone Standard keeps processing in the data zone of the region you chose: United States for East US 2, European Union for Sweden Central.",
+            "constraints": {
+              "allowedValues": [
+                {
+                  "label": "Global",
+                  "value": "GlobalStandard"
+                },
+                {
+                  "label": "Data Zone",
+                  "value": "DataZoneStandard"
+                }
+              ]
+            }
+          },
+          {
             "name": "capacity",
             "type": "Microsoft.Common.Slider",
             "label": "Capacity per model",
-            "subLabel": "Global Standard units",
-            "toolTip": "Global Standard capacity for each selected model. Lower it if your quota is short.",
+            "subLabel": "Units per model",
+            "toolTip": "Capacity for each selected model, in units of the chosen deployment type. Lower it if your quota is short.",
             "min": 1,
             "max": 200,
             "step": 1,
@@ -144,14 +163,14 @@
             "type": "Microsoft.Common.InfoBox",
             "options": {
               "style": "Info",
-              "text": "You (the account running this deployment) get the AI Gateway User role automatically, so you can call models with an Entra token. Every gateway also has a built-in master API key for quick tests; the deployment outputs show how to read it. Optionally grant one more user, group or service principal. To find an object ID, run: az ad user show --id <email> --query id -o tsv"
+              "text": "You (the account running this deployment) get the AI Gateway User role automatically, so you can call models with an Entra token. Nobody gets direct access to Foundry: the gateway is the only way in. Every gateway also has a built-in master API key for quick tests; the deployment outputs show how to read it. Optionally grant one more user, group or service principal. To find an object ID, run: az ad user show --id <email> --query id -o tsv"
             }
           },
           {
             "name": "principalId",
             "type": "Microsoft.Common.TextBox",
             "label": "Additional object ID (optional)",
-            "toolTip": "Entra object ID of another user, group or service principal to grant the AI Gateway User role and Foundry access.",
+            "toolTip": "Entra object ID of another user, group or service principal to grant the AI Gateway User role.",
             "constraints": {
               "required": false,
               "regex": "^$|^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
@@ -179,6 +198,18 @@
                   "value": "ServicePrincipal"
                 }
               ]
+            }
+          },
+          {
+            "name": "tokensPerCallerPerDay",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Daily token limit per caller",
+            "defaultValue": "1000000",
+            "toolTip": "Tokens (prompt plus completion) each caller may use per day through each model. Over the limit, calls return 429 until it resets. Enter 0 for no limit.",
+            "constraints": {
+              "required": true,
+              "regex": "^[0-9]{1,10}$",
+              "validationMessage": "Enter a whole number of tokens, or 0 for no limit."
             }
           }
         ]
@@ -212,7 +243,9 @@
       "capacityOverride": "[steps('models').capacity]",
       "principalId": "[steps('access').principalId]",
       "principalType": "[if(empty(steps('access').principalId), 'User', steps('access').principalType)]",
-      "payloadCapture": "[steps('telemetry').payloadCapture]"
+      "payloadCapture": "[steps('telemetry').payloadCapture]",
+      "deploymentType": "[steps('models').deploymentType]",
+      "tokensPerCallerPerDay": "[int(steps('access').tokensPerCallerPerDay)]"
     }
   }
 }

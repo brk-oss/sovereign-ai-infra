@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sovereign AI chat playground</title>
+<style>
+:root{--ink:#1a1208;--muted:#5f5a52;--line:#ddd8ce;--accent:#0f6cbd;--bg:#f7f6f2;--user:#e8f1fb;--bot:#fff}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);height:100vh;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:12px 20px;background:#fff;border-bottom:1px solid var(--line)}
+header h1{font-size:17px;margin:0 12px 0 0}label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:2px}
+select,input,textarea,button{font:inherit}select,input{padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:#fff}
+#key,#token{width:290px}#budget{margin-left:auto;font-size:12px;color:var(--muted);text-align:right}
+main{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:12px;max-width:900px;width:100%;margin:0 auto}
+.msg{padding:10px 14px;border-radius:10px;border:1px solid var(--line);white-space:pre-wrap;max-width:85%}
+.user{align-self:flex-end;background:var(--user)}.assistant{align-self:flex-start;background:var(--bot)}
+.meta{font-size:11px;color:var(--muted);margin-top:6px}.error{align-self:center;color:#a4262c;font-size:13px}
+.hint{color:var(--muted);text-align:center;margin-top:40px}
+form{display:flex;gap:10px;padding:14px 20px;background:#fff;border-top:1px solid var(--line);max-width:940px;width:100%;margin:0 auto}
+textarea{flex:1;resize:none;height:56px;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
+button{padding:0 18px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}button:disabled{opacity:.5;cursor:default}
+#clear{background:#fff;color:var(--ink);border:1px solid var(--line);font-weight:500}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Chat playground</h1>
+  <label>Model<select id="model"></select></label>
+  <label>Subscription key<input id="key" type="password" placeholder="Paste your key from the developer portal" autocomplete="off"></label>
+  <label>Entra token<input id="token" type="password" placeholder="az account get-access-token --resource __AUDIENCE__ --query accessToken -o tsv" autocomplete="off"></label>
+  <div id="budget">Get a key in the <a href="__PORTAL_URL__/profile" target="_blank" rel="noopener">developer portal</a>.<br><span id="quota"></span></div>
+</header>
+<main id="log"><p class="hint">Pick a model, paste your subscription key and a Microsoft Entra token, and start chatting. Get the token with <code>az account get-access-token --resource __AUDIENCE__ --query accessToken -o tsv</code>; it expires after about an hour. Calls count toward your subscription's monthly quota and the shared monthly budget.</p></main>
+<form id="chat">
+  <textarea id="prompt" placeholder="Send a message (Enter to send, Shift+Enter for a new line)"></textarea>
+  <button id="send" type="submit">Send</button>
+  <button id="clear" type="button">Clear</button>
+</form>
+<script>
+const MODELS = __MODELS__;
+const model = document.getElementById('model'), key = document.getElementById('key'), token = document.getElementById('token'), log = document.getElementById('log');
+const prompt = document.getElementById('prompt'), send = document.getElementById('send'), quota = document.getElementById('quota');
+MODELS.forEach(m => { const o = document.createElement('option'); o.value = o.textContent = m; model.appendChild(o); });
+key.value = sessionStorage.getItem('sovai-key') || '';
+key.addEventListener('change', () => sessionStorage.setItem('sovai-key', key.value.trim()));
+let history = [];
+function add(cls, text, meta) {
+  const hint = log.querySelector('.hint'); if (hint) hint.remove();
+  const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text;
+  if (meta) { const m = document.createElement('div'); m.className = 'meta'; m.textContent = meta; d.appendChild(m); }
+  log.appendChild(d); log.scrollTop = log.scrollHeight; return d;
+}
+function err(text) { const d = document.createElement('div'); d.className = 'error'; d.textContent = text; log.appendChild(d); log.scrollTop = log.scrollHeight; }
+document.getElementById('clear').onclick = () => { history = []; log.innerHTML = ''; };
+prompt.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); document.getElementById('chat').requestSubmit(); } });
+document.getElementById('chat').addEventListener('submit', async e => {
+  e.preventDefault();
+  const text = prompt.value.trim(), k = key.value.trim(), t = token.value.trim().replace(/^Bearer\s+/i, '');
+  if (!text) return;
+  if (!k) { err('Paste your subscription key first. Get one in the developer portal under Products > Sovereign AI models.'); return; }
+  if (!t) { err('Paste a Microsoft Entra token first: az account get-access-token --resource __AUDIENCE__ --query accessToken -o tsv'); return; }
+  sessionStorage.setItem('sovai-key', k);
+  history.push({ role: 'user', content: text }); add('user', text); prompt.value = '';
+  send.disabled = true; const pending = add('assistant', '…');
+  const started = performance.now();
+  try {
+    const r = await fetch('/openai/v1/chat/completions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'api-key': k, 'Authorization': 'Bearer ' + t },
+      body: JSON.stringify({ model: model.value, messages: history })
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) { pending.remove(); history.pop(); err(`HTTP ${r.status}: ${(body.error && body.error.message) || body.message || 'request failed'}`); return; }
+    const reply = (body.choices && body.choices[0] && body.choices[0].message && body.choices[0].message.content) || '';
+    history.push({ role: 'assistant', content: reply });
+    pending.remove();
+    const u = body.usage || {};
+    add('assistant', reply, `${body.model || model.value} · ${u.prompt_tokens ?? '?'} in / ${u.completion_tokens ?? '?'} out tokens · ${Math.round(performance.now() - started)} ms`);
+    const left = r.headers.get('x-quota-remaining-tokens');
+    if (left) quota.textContent = `Your monthly quota left: ${Number(left).toLocaleString()} tokens`;
+  } catch (x) { pending.remove(); history.pop(); err('Request failed: ' + x.message); }
+  finally { send.disabled = false; prompt.focus(); }
+});
+</script>
+</body>
+</html>

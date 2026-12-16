@@ -57,9 +57,20 @@ param models array = [
 @description('Names (deploymentName or name) of the models entries to deploy. Empty deploys every entry in models. The portal form sets this from its model checklist.')
 param selectedModels array = []
 
+@allowed([
+  'GlobalStandard'
+  'DataZoneStandard'
+])
+@description('Deployment type for every model entry without its own sku. GlobalStandard can process requests in any Azure region. DataZoneStandard keeps processing inside the data zone of the Foundry region (United States for East US 2, European Union for Sweden Central). Claude models support DataZoneStandard in East US 2 only.')
+param deploymentType string = 'GlobalStandard'
+
 @minValue(0)
-@description('If greater than 0, use this Global Standard capacity for every selected model instead of each entry\'s capacity.')
+@description('If greater than 0, use this capacity for every selected model instead of each entry\'s capacity.')
 param capacityOverride int = 0
+
+@minValue(0)
+@description('Tokens (prompt plus completion) each caller may use per day through each model alias, counted by caller identity. Callers over the limit get 429 until it resets. 0 turns the limit off.')
+param tokensPerCallerPerDay int = 1000000
 
 @description('Gateway aliases with failover. Each backend names a deployment from models. Backends whose model is not deployed are dropped, and aliases left with no backend are skipped.')
 param aliases array = [
@@ -128,9 +139,20 @@ var apiFormatByFormat = {
   Anthropic: 'AnthropicMessages'
 }
 
+// Each alias limits tokens per caller identity per day (AI Gateway tokenLimit policy).
+var aliasPolicies = tokensPerCallerPerDay > 0 ? [
+  {
+    type: 'tokenLimit'
+    count: tokensPerCallerPerDay
+    period: 'day'
+    counterKey: [
+      'identity'
+    ]
+  }
+] : []
+
 // Role definition IDs.
 var foundryUserRole = '53ca6127-db72-4b80-b1b0-d745d6d5456d'
-var cognitiveServicesUserRole = 'a97b65f3-24c7-4388-baec-2e87135dc908'
 var aiGatewayUserRole = 'caad7a21-134e-43f4-a550-c5ffc17e051c'
 
 // The account that runs the deployment always gets access; principalId adds one more.
@@ -197,7 +219,7 @@ resource deployments 'Microsoft.CognitiveServices/accounts/deployments@2026-09-0
   parent: modelAccount
   name: m.?deploymentName ?? m.name
   sku: {
-    name: m.?sku ?? 'GlobalStandard'
+    name: m.?sku ?? deploymentType
     capacity: m.capacity
   }
   properties: union({
@@ -215,24 +237,9 @@ resource deployments 'Microsoft.CognitiveServices/accounts/deployments@2026-09-0
   } : {})
 }]
 
-resource modelUserForDeployer 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: modelAccount
-  name: guid(modelAccount.id, cognitiveServicesUserRole, deployerId)
-  properties: {
-    principalId: deployerId
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', cognitiveServicesUserRole)
-  }
-}
-
-resource modelUserForPrincipal 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantExtraPrincipal) {
-  scope: modelAccount
-  name: guid(modelAccount.id, cognitiveServicesUserRole, principalId)
-  properties: {
-    principalId: principalId
-    principalType: principalType
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', cognitiveServicesUserRole)
-  }
-}
+// No Cognitive Services User role for the deployer or principalId on the Foundry account: the
+// gateway is the only way in. With local keys disabled, nobody but the gateway's managed identity
+// can call the models directly.
 
 // ---------------------------------------------------------------------------
 // AI Gateway: model provider, model registrations, aliases, telemetry, API key.
@@ -337,8 +344,9 @@ resource gatewayModels 'Microsoft.ApiManagement/aigateways/workspaces/modelProvi
   }
 }]
 
+// Aliases use the GA API version, which adds inline policies such as tokenLimit.
 #disable-next-line BCP081
-resource gatewayAliases 'Microsoft.ApiManagement/aigateways/workspaces/aliases@2025-09-01-preview' = [for a in allAliases: {
+resource gatewayAliases 'Microsoft.ApiManagement/aigateways/workspaces/aliases@2026-11-01' = [for a in allAliases: {
   parent: gatewayWorkspace
   name: a.name
   dependsOn: [
@@ -352,6 +360,7 @@ resource gatewayAliases 'Microsoft.ApiManagement/aigateways/workspaces/aliases@2
       priority: b.priority
       weight: 100
     }]
+    policies: aliasPolicies
   }
 }]
 
@@ -438,7 +447,7 @@ var startHereMarkdown = join([
   'curl -s ${chatUrl} -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d \'{"model":"${firstModel}","messages":[{"role":"user","content":"Hello"}]}\''
   '```'
   ''
-  'The monthly budget is **${monthlyBudget}** in your billing currency.'
+  'The monthly budget is **${monthlyBudget}** in your billing currency.${tokensPerCallerPerDay > 0 ? ' Each caller may use **${tokensPerCallerPerDay}** tokens a day per model; over that, calls return 429 until the limit resets.' : ''}'
 ], '\n')
 var linkId = guid(resourceGroup().id, base, 'start-here-links')
 var startHereLinks = [
@@ -607,6 +616,12 @@ output tryIt string = 'TOKEN=$(az account get-access-token --resource ${tokenAud
 output getApiKeyCommand string = 'az rest --method post --url "${aiGateway.id}/apiKeys/master/listSecrets?api-version=2025-09-01-preview" --query primaryKey -o tsv'
 output tryItWithKey string = 'curl -s ${chatUrl} -H "Api-Key: <key from getApiKeyCommand>" -H "Content-Type: application/json" -d \'{"model":"${firstModel}","messages":[{"role":"user","content":"Hello"}]}\''
 output grantAccessCommand string = 'az role assignment create --role "AI Gateway User" --assignee <object-id> --scope ${aiGateway.id}'
+output deploymentType string = deploymentType
+output tokensPerCallerPerDay int = tokensPerCallerPerDay
+// A workspace cost limit stops new requests once a caller's estimated spend reaches the amount.
+// The workspace only accepts PATCH, which a template can't send, so this is a command to run.
+@description('Command that caps each caller\'s estimated model spend at monthlyBudget US dollars a month. It replaces any existing workspace policies.')
+output setCostLimitCommand string = 'az rest --method patch --url "${aiGateway.id}/workspaces/${workspaceName}?api-version=2026-11-01" --body \'{"properties":{"policies":[{"type":"costLimit","scope":"workspace","id":"monthly-per-caller","amount":${monthlyBudget},"period":"month","counterKey":["identity"]}]}}\''
 output gatewayAppInsightsName string = gatewayInsights.name
 @description('AI Gateway portal. Select this gateway in the list once; the portal remembers it.')
 output aiGatewayPortalUrl string = 'https://ai.gateway.azure.com/ai-gateways'
