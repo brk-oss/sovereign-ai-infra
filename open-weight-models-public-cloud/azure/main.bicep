@@ -75,10 +75,12 @@ var selected = catalog.models[modelKey]
 var option = selected.options[empty(optionKey) ? selected.defaultOption : optionKey]
 
 // Cost, in integer cents so the portal form can show the same numbers.
+// Monthly estimate includes the fixed AI Gateway cost ($500/month from 1 Jan 2027 after the 10K-request free tier).
 var hourlyCents = catalog.rateCentsPerAcceleratorHour[option.accelerator] * option.count * instances
 var estimatedHourlyCost = '${hourlyCents / 100}.${padLeft(string(hourlyCents % 100), 2, '0')}'
-var estimatedMonthlyCost = (hourlyCents * catalog.hoursPerMonth + 99) / 100
-var effectiveBudget = monthlyBudget > 0 ? monthlyBudget : ((estimatedMonthlyCost * 110 / 100) + 99) / 100 * 100
+var computeMonthlyCost = (hourlyCents * catalog.hoursPerMonth + 99) / 100
+var estimatedMonthlyCost = computeMonthlyCost + catalog.gatewayMonthlyUsd
+var effectiveBudget = monthlyBudget > 0 ? monthlyBudget : ((estimatedMonthlyCost * 11 + 999) / 1000) * 100
 
 var token = take(toLower(uniqueString(resourceGroup().id, namePrefix)), 6)
 var base = '${toLower(namePrefix)}-${token}'
@@ -415,7 +417,7 @@ var startHereMarkdown = join([
   ''
   'Deployment scope: **Global**. ${globalNotice} Managed compute and AI Gateway are in preview.'
   ''
-  'Cost: **${estimatedHourlyCost} USD an hour, about ${estimatedMonthlyCost} USD a month while deployed**. The monthly budget is **${effectiveBudget}** in your billing currency.'
+  'Cost: **${estimatedHourlyCost} USD an hour for compute plus ${catalog.gatewayMonthlyUsd} USD a month for AI Gateway, about ${estimatedMonthlyCost} USD a month while deployed**. The monthly budget is **${effectiveBudget}** in your billing currency.'
   ''
   'Call the model at **${gatewayEndpoint}** with your Microsoft Entra account. The account that deployed this stack already has access. Give others access with the **AI Gateway User** role. This template grants nobody a direct role on the model in Foundry; roles inherited from the resource group, subscription or management group still reach it, so check with az role assignment list --scope ${modelAccount.id} --include-inherited.'
   ''
@@ -589,7 +591,7 @@ output tokenAudience string = tokenAudience
 output tryIt string = 'TOKEN=$(az account get-access-token --resource ${tokenAudience} --query accessToken -o tsv); curl -s ${chatUrl} -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d \'{"model":"${deploymentName}","messages":[{"role":"user","content":"Hello"}]}\''
 @description('Estimated cost in USD for every hour the deployment runs, at Global managed compute rates.')
 output estimatedHourlyCost string = estimatedHourlyCost
-@description('Estimated cost in USD for a month (730 hours) of running.')
+@description('Estimated cost in USD for a month (730 hours of managed compute plus the $500/month AI Gateway).')
 output estimatedMonthlyCost int = estimatedMonthlyCost
 output monthlyBudget int = effectiveBudget
 output model string = selected.model

@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "5544023427340909456"
+      "templateHash": "13200103387091635416"
     }
   },
   "parameters": {
@@ -133,18 +133,26 @@
     },
     "monthlyBudget": {
       "type": "int",
-      "defaultValue": 100,
-      "minValue": 1,
+      "defaultValue": 0,
+      "minValue": 0,
       "metadata": {
-        "description": "Monthly budget in US dollars. For OpenAI models, the gateway enforces it as a monthly token quota shared by all callers (budget / price per million tokens), on top of each subscription's own quota. Decision API calls are rate-limited per minute and excluded from this gateway token quota; the Cost Management budget alerts on actual spend across all resources."
+        "description": "Monthly Cost Management budget for this resource group, in the billing currency. 0 derives the budget as ceil((700 + expectedModelSpend) * 1.1, 100) to cover API Management Standard v2 (~$700/month) plus expected OpenAI model spend from monthlySharedTokenQuota and pricePerMillionTokensCents. Alerts fire at 80% of actual spend and 100% of forecast spend."
       }
     },
-    "pricePerMillionTokens": {
+    "monthlySharedTokenQuota": {
       "type": "int",
-      "defaultValue": 10,
+      "defaultValue": 10000000,
       "minValue": 1,
       "metadata": {
-        "description": "Blended price per million tokens, in US dollars, used to convert the monthly budget into a token quota."
+        "description": "Monthly OpenAI token quota shared by all callers across subscriptions, enforced by the gateway on top of each subscription's own quota. Decision API calls are rate-limited per minute and excluded from this gateway token quota."
+      }
+    },
+    "pricePerMillionTokensCents": {
+      "type": "int",
+      "defaultValue": 1000,
+      "minValue": 1,
+      "metadata": {
+        "description": "Blended price per million tokens, in US cents (for example, 1000 for $10.00/M or 20 for $0.20/M), used to estimate expected monthly model spend from monthlySharedTokenQuota when deriving the default Cost Management budget."
       }
     },
     "budgetAlertEmail": {
@@ -176,7 +184,10 @@
       "sovereign-ai-variant": "provider-models-public-cloud",
       "sovereign-ai-gateway": "apim-standard-v2"
     },
-    "monthlyTokenQuota": "[div(mul(parameters('monthlyBudget'), 1000000), parameters('pricePerMillionTokens'))]",
+    "apimMonthlyUsd": 700,
+    "monthlyTokenQuota": "[parameters('monthlySharedTokenQuota')]",
+    "expectedModelSpendUsd": "[div(add(mul(parameters('monthlySharedTokenQuota'), parameters('pricePerMillionTokensCents')), 99999999), 100000000)]",
+    "effectiveBudget": "[if(greater(parameters('monthlyBudget'), 0), parameters('monthlyBudget'), mul(div(add(mul(add(variables('apimMonthlyUsd'), variables('expectedModelSpendUsd')), 11), 999), 1000), 100))]",
     "cognitiveServicesUserRole": "a97b65f3-24c7-4388-baec-2e87135dc908",
     "validateEntraToken": "[format('<validate-azure-ad-token tenant-id=\"{0}\" header-name=\"Authorization\" failed-validation-httpcode=\"401\" failed-validation-error-message=\"Send a Microsoft Entra token for {1} in the Authorization header.\"><audiences><audience>{2}</audience></audiences></validate-azure-ad-token>', tenant().tenantId, parameters('entraAudience'), parameters('entraAudience'))]",
     "budgetContactEmails": "[if(empty(parameters('budgetAlertEmail')), createArray(), createArray(parameters('budgetAlertEmail')))]",
@@ -595,7 +606,7 @@
       "name": "[format('{0}/{1}', variables('apimName'), 'sovereign-ai-models')]",
       "properties": {
         "displayName": "Sovereign AI models",
-        "description": "[format('Provider-hosted models in Microsoft Foundry: OpenAI-compatible models and Microsoft-Decision-1. For OpenAI models, each subscription may use {0} tokens a month, within a shared monthly budget of {1} USD (about {2} tokens). Decision API calls are rate-limited to {3} calls per subscription per minute and are not counted against or blocked by the monthly token budget. Calls need a Microsoft Entra token for {4} as well as the subscription key.', parameters('monthlyTokensPerSubscription'), parameters('monthlyBudget'), variables('monthlyTokenQuota'), parameters('decisionCallsPerMinute'), parameters('entraAudience'))]",
+        "description": "[format('Provider-hosted models in Microsoft Foundry: OpenAI-compatible models and Microsoft-Decision-1. For OpenAI models, each subscription may use {0} tokens a month, within a shared monthly quota of {1} tokens across all callers. Decision API calls are rate-limited to {2} calls per subscription per minute and are not counted against or blocked by the monthly token quota. Calls need a Microsoft Entra token for {3} as well as the subscription key.', parameters('monthlyTokensPerSubscription'), variables('monthlyTokenQuota'), parameters('decisionCallsPerMinute'), parameters('entraAudience'))]",
         "subscriptionRequired": true,
         "approvalRequired": false,
         "state": "published"
@@ -644,7 +655,7 @@
       "name": "[format('budget-{0}', variables('base'))]",
       "properties": {
         "category": "Cost",
-        "amount": "[parameters('monthlyBudget')]",
+        "amount": "[variables('effectiveBudget')]",
         "timeGrain": "Monthly",
         "timePeriod": {
           "startDate": "[parameters('budgetStartDate')]"
@@ -697,7 +708,7 @@
                   "settings": {
                     "content": {
                       "settings": {
-                        "content": "[join(createArray('## Your models are ready', '', format('**Start in the [developer portal]({0}).** Sign in or sign up, subscribe to **Sovereign AI models**, copy your key and try the APIs in the test console.', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl), '', format('**Gateway:** {0}', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl), '', format('**OpenAI models:** {0} at `{1}/openai/v1`', join(variables('openAiModelNames'), ', '), reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl), '', format('**Decision models:** {0} at `{1}/decision/v1/systemone`', if(empty(variables('decisionModelNames')), 'none', join(variables('decisionModelNames'), ', ')), reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl), '', format('**Limits:** OpenAI API: {0} tokens per subscription per month, within a shared budget of {1} USD ({2} tokens) per month. Decision API: {3} calls per subscription per minute (excluded from the monthly token budget; covered by Cost Management alerts).', parameters('monthlyTokensPerSubscription'), parameters('monthlyBudget'), variables('monthlyTokenQuota'), parameters('decisionCallsPerMinute')), '', format('**Sign-in:** every call needs a subscription key (`api-key` header) and a Microsoft Entra token for `{0}` (`Authorization: Bearer` header).', parameters('entraAudience')), '', '### Next steps', format('1. [Open the developer portal]({0}) to get a key.', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl), '2. Copy a ready-to-run call from the deployment output **tryIt**.', '3. Try a call:', '```', format('TOKEN=$(az account get-access-token --resource {0} --query accessToken -o tsv)', parameters('entraAudience')), format('curl -s {0}/openai/v1/chat/completions -H \"api-key: <your key>\" -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{1}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl, variables('firstModel')), '```', format('4. Review traces and token metrics in [Application Insights]({0}/resource{1}/logs).', variables('portalBase'), resourceId('Microsoft.Insights/components', format('{0}-insights', variables('apimName')))), format('5. Track spend in [Cost analysis]({0}/resource{1}/costanalysis).', variables('portalBase'), resourceGroup().id)), '\n')]",
+                        "content": "[join(createArray('## Your models are ready', '', format('**Start in the [developer portal]({0}).** Sign in or sign up, subscribe to **Sovereign AI models**, copy your key and try the APIs in the test console.', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl), '', format('**Gateway:** {0}', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl), '', format('**OpenAI models:** {0} at `{1}/openai/v1`', join(variables('openAiModelNames'), ', '), reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl), '', format('**Decision models:** {0} at `{1}/decision/v1/systemone`', if(empty(variables('decisionModelNames')), 'none', join(variables('decisionModelNames'), ', ')), reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl), '', format('**Limits:** OpenAI API: {0} tokens per subscription per month, within a shared monthly quota of {1} tokens across all callers. Decision API: {2} calls per subscription per minute (excluded from the monthly token quota). Cost Management budget: {3} in your billing currency.', parameters('monthlyTokensPerSubscription'), variables('monthlyTokenQuota'), parameters('decisionCallsPerMinute'), variables('effectiveBudget')), '', format('**Sign-in:** every call needs a subscription key (`api-key` header) and a Microsoft Entra token for `{0}` (`Authorization: Bearer` header).', parameters('entraAudience')), '', '### Next steps', format('1. [Open the developer portal]({0}) to get a key.', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl), '2. Copy a ready-to-run call from the deployment output **tryIt**.', '3. Try a call:', '```', format('TOKEN=$(az account get-access-token --resource {0} --query accessToken -o tsv)', parameters('entraAudience')), format('curl -s {0}/openai/v1/chat/completions -H \"api-key: <your key>\" -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{1}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl, variables('firstModel')), '```', format('4. Review traces and token metrics in [Application Insights]({0}/resource{1}/logs).', variables('portalBase'), resourceId('Microsoft.Insights/components', format('{0}-insights', variables('apimName')))), format('5. Track spend in [Cost analysis]({0}/resource{1}/costanalysis).', variables('portalBase'), resourceGroup().id)), '\n')]",
                         "title": "Start here",
                         "subtitle": "[variables('apimName')]"
                       }
@@ -823,7 +834,7 @@
     },
     "monthlyBudgetUsd": {
       "type": "int",
-      "value": "[parameters('monthlyBudget')]"
+      "value": "[variables('effectiveBudget')]"
     },
     "monthlyTokenQuota": {
       "type": "int",

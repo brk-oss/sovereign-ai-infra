@@ -87,9 +87,17 @@ param aliases array = [
 @description('Capture request and response payloads in gateway traces. Required for token usage (gen_ai.usage.*) and model attributes in traces. Stores prompt and completion text in Application Insights; turn off if policy forbids it.')
 param payloadCapture bool = true
 
+@minValue(0)
+@description('Monthly Cost Management budget for this resource group, in the billing currency. 0 derives the budget as ceil((500 + monthlyModelSpend) * 1.1, 100) to cover the $500/month AI Gateway plus expected model spend. Alerts fire at 80% of actual spend and 100% of forecast spend.')
+param monthlyBudget int = 0
+
+@minValue(0)
+@description('Expected monthly Foundry model spend in US dollars, added to the $500/month AI Gateway cost when deriving the default Cost Management budget (when monthlyBudget is 0).')
+param monthlyModelSpend int = 100
+
 @minValue(1)
-@description('Monthly budget for this resource group, in the billing currency. Alerts fire at 80% of actual spend and 100% of forecast spend.')
-param monthlyBudget int = 100
+@description('Per-caller monthly estimated model spend cap in US dollars, used in the setCostLimitCommand output.')
+param perCallerMonthlyCostLimit int = 100
 
 @description('Optional email address for budget alerts. Resource group owners are always notified.')
 param budgetAlertEmail string = ''
@@ -385,14 +393,17 @@ resource gatewayUserForPrincipal 'Microsoft.Authorization/roleAssignments@2022-0
 
 // ---------------------------------------------------------------------------
 // Budget: monthly cost budget on this resource group.
+// Default (monthlyBudget = 0): ceil((AI Gateway $500 + monthlyModelSpend) * 1.1, 100).
 // ---------------------------------------------------------------------------
+var aiGatewayMonthlyUsd = 500
+var effectiveBudget = monthlyBudget > 0 ? monthlyBudget : (((aiGatewayMonthlyUsd + monthlyModelSpend) * 11 + 999) / 1000) * 100
 var budgetContactEmails = empty(budgetAlertEmail) ? [] : [budgetAlertEmail]
 
 resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
   name: 'budget-${base}'
   properties: {
     category: 'Cost'
-    amount: monthlyBudget
+    amount: effectiveBudget
     timeGrain: 'Monthly'
     timePeriod: {
       startDate: budgetStartDate
@@ -599,7 +610,7 @@ resource startHere 'Microsoft.Insights/workbooks@2023-06-01' = {
 
 @description('Start here: workbook in the Azure portal with live models, usage charts and links.')
 output startHere string = startHereUrl
-output monthlyBudget int = monthlyBudget
+output monthlyBudget int = effectiveBudget
 output aiGatewayName string = aiGateway.name
 output aiGatewayId string = aiGateway.id
 output aiGatewayEndpoint string = gatewayEndpoint
@@ -620,8 +631,8 @@ output deploymentType string = deploymentType
 output tokensPerCallerPerDay int = tokensPerCallerPerDay
 // A workspace cost limit stops new requests once a caller's estimated spend reaches the amount.
 // The workspace only accepts PATCH, which a template can't send, so this is a command to run.
-@description('Command that caps each caller\'s estimated model spend at monthlyBudget US dollars a month. It replaces any existing workspace policies.')
-output setCostLimitCommand string = 'az rest --method patch --url "${aiGateway.id}/workspaces/${workspaceName}?api-version=2026-11-01" --body \'{"properties":{"policies":[{"type":"costLimit","scope":"workspace","id":"monthly-per-caller","amount":${monthlyBudget},"period":"month","counterKey":["identity"]}]}}\''
+@description('Command that caps each caller\'s estimated model spend at perCallerMonthlyCostLimit US dollars a month. It replaces any existing workspace policies.')
+output setCostLimitCommand string = 'az rest --method patch --url "${aiGateway.id}/workspaces/${workspaceName}?api-version=2026-11-01" --body \'{"properties":{"policies":[{"type":"costLimit","scope":"workspace","id":"monthly-per-caller","amount":${perCallerMonthlyCostLimit},"period":"month","counterKey":["identity"]}]}}\''
 output gatewayAppInsightsName string = gatewayInsights.name
 @description('AI Gateway portal. Select this gateway in the list once; the portal remembers it.')
 output aiGatewayPortalUrl string = 'https://ai.gateway.azure.com/ai-gateways'
