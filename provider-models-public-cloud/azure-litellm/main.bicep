@@ -127,6 +127,30 @@ var vaultReaderRole = '4633458b-17de-408a-b874-0445c86b69e6'
 // ---------------------------------------------------------------------------
 // Network: one virtual network; private DNS for every private endpoint.
 // ---------------------------------------------------------------------------
+// API Management's integration subnet needs a network security group; Key Vault is a dependency.
+resource apimNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
+  name: 'nsg-apim-${base}'
+  location: location
+  tags: tags
+  properties: {
+    securityRules: [
+      {
+        name: 'allow-key-vault-outbound'
+        properties: {
+          priority: 100
+          direction: 'Outbound'
+          access: 'Allow'
+          protocol: 'Tcp'
+          sourceAddressPrefix: 'VirtualNetwork'
+          sourcePortRange: '*'
+          destinationAddressPrefix: 'AzureKeyVault'
+          destinationPortRange: '443'
+        }
+      }
+    ]
+  }
+}
+
 resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
   name: 'vnet-${base}'
   location: location
@@ -151,6 +175,9 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
         name: 'snet-apim'
         properties: {
           addressPrefix: '10.40.2.0/24'
+          networkSecurityGroup: {
+            id: apimNsg.id
+          }
           delegations: [
             { name: 'apim', properties: { serviceName: 'Microsoft.Web/serverFarms' } }
           ]
@@ -428,6 +455,16 @@ resource redisPasswordSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   name: 'redis-password'
   properties: {
     value: redisDatabase.listKeys().primaryKey
+  }
+}
+
+// The deploying administrator can read the vault, for example the secret seed needed to redeploy.
+resource deployerSecretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: vault
+  name: guid(vault.id, deployer().objectId, vaultReaderRole)
+  properties: {
+    principalId: deployer().objectId
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', vaultReaderRole)
   }
 }
 

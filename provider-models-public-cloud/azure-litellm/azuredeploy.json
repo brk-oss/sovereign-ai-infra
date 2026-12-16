@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "6328698276571902349"
+      "templateHash": "7766269657900912328"
     }
   },
   "parameters": {
@@ -317,6 +317,30 @@
   },
   "resources": [
     {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2024-05-01",
+      "name": "[format('nsg-apim-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "allow-key-vault-outbound",
+            "properties": {
+              "priority": 100,
+              "direction": "Outbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "VirtualNetwork",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "AzureKeyVault",
+              "destinationPortRange": "443"
+            }
+          }
+        ]
+      }
+    },
+    {
       "type": "Microsoft.Network/virtualNetworks",
       "apiVersion": "2024-05-01",
       "name": "[format('vnet-{0}', variables('base'))]",
@@ -347,6 +371,9 @@
             "name": "snet-apim",
             "properties": {
               "addressPrefix": "10.40.2.0/24",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', format('nsg-apim-{0}', variables('base')))]"
+              },
               "delegations": [
                 {
                   "name": "apim",
@@ -378,7 +405,10 @@
             }
           }
         ]
-      }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', format('nsg-apim-{0}', variables('base')))]"
+      ]
     },
     {
       "copy": {
@@ -667,6 +697,19 @@
       },
       "dependsOn": [
         "[resourceId('Microsoft.Cache/redisEnterprise/databases', variables('redisName'), 'default')]",
+        "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), deployer().objectId, variables('vaultReaderRole'))]",
+      "properties": {
+        "principalId": "[deployer().objectId]",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('vaultReaderRole'))]"
+      },
+      "dependsOn": [
         "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]"
       ]
     },
