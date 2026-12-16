@@ -56,13 +56,17 @@ param monthlyTokensPerSubscription int = 1000000
 @description('Decision API calls each subscription may make per minute.')
 param decisionCallsPerMinute int = 60
 
-@minValue(1)
-@description('Monthly budget in US dollars. For OpenAI models, the gateway enforces it as a monthly token quota shared by all callers (budget / price per million tokens), on top of each subscription\'s own quota. Decision API calls are rate-limited per minute and excluded from this gateway token quota; the Cost Management budget alerts on actual spend across all resources.')
-param monthlyBudget int = 100
+@minValue(0)
+@description('Monthly Cost Management budget for this resource group, in the billing currency. 0 derives the budget as ceil((700 + expectedModelSpend) * 1.1, 100) to cover API Management Standard v2 (~$700/month) plus expected OpenAI model spend from monthlySharedTokenQuota and pricePerMillionTokensCents. Alerts fire at 80% of actual spend and 100% of forecast spend.')
+param monthlyBudget int = 0
 
 @minValue(1)
-@description('Blended price per million tokens, in US dollars, used to convert the monthly budget into a token quota.')
-param pricePerMillionTokens int = 10
+@description('Monthly OpenAI token quota shared by all callers across subscriptions, enforced by the gateway on top of each subscription\'s own quota. Decision API calls are rate-limited per minute and excluded from this gateway token quota.')
+param monthlySharedTokenQuota int = 10000000
+
+@minValue(1)
+@description('Blended price per million tokens, in US cents (for example, 1000 for $10.00/M or 20 for $0.20/M), used to estimate expected monthly model spend from monthlySharedTokenQuota when deriving the default Cost Management budget.')
+param pricePerMillionTokensCents int = 1000
 
 @description('Optional email address for Cost Management budget alerts. Resource group owners are always notified.')
 param budgetAlertEmail string = ''
@@ -83,7 +87,10 @@ var tags = {
   'sovereign-ai-variant': 'provider-models-public-cloud'
   'sovereign-ai-gateway': 'apim-standard-v2'
 }
-var monthlyTokenQuota = monthlyBudget * 1000000 / pricePerMillionTokens
+var apimMonthlyUsd = 700
+var monthlyTokenQuota = monthlySharedTokenQuota
+var expectedModelSpendUsd = (monthlySharedTokenQuota * pricePerMillionTokensCents + 99999999) / 100000000
+var effectiveBudget = monthlyBudget > 0 ? monthlyBudget : (((apimMonthlyUsd + expectedModelSpendUsd) * 11 + 999) / 1000) * 100
 var cognitiveServicesUserRole = 'a97b65f3-24c7-4388-baec-2e87135dc908'
 // Callers need both a subscription key (who they are in the developer portal) and an Entra token
 // from this tenant for entraAudience (that they are a signed-in member of the organization).
@@ -439,7 +446,7 @@ resource product 'Microsoft.ApiManagement/service/products@2024-05-01' = {
   name: 'sovereign-ai-models'
   properties: {
     displayName: 'Sovereign AI models'
-    description: 'Provider-hosted models in Microsoft Foundry: OpenAI-compatible models and Microsoft-Decision-1. For OpenAI models, each subscription may use ${monthlyTokensPerSubscription} tokens a month, within a shared monthly budget of ${monthlyBudget} USD (about ${monthlyTokenQuota} tokens). Decision API calls are rate-limited to ${decisionCallsPerMinute} calls per subscription per minute and are not counted against or blocked by the monthly token budget. Calls need a Microsoft Entra token for ${entraAudience} as well as the subscription key.'
+    description: 'Provider-hosted models in Microsoft Foundry: OpenAI-compatible models and Microsoft-Decision-1. For OpenAI models, each subscription may use ${monthlyTokensPerSubscription} tokens a month, within a shared monthly quota of ${monthlyTokenQuota} tokens across all callers. Decision API calls are rate-limited to ${decisionCallsPerMinute} calls per subscription per minute and are not counted against or blocked by the monthly token quota. Calls need a Microsoft Entra token for ${entraAudience} as well as the subscription key.'
     subscriptionRequired: true
     approvalRequired: false
     state: 'published'
@@ -475,7 +482,7 @@ resource budget 'Microsoft.Consumption/budgets@2023-11-01' = {
   name: 'budget-${base}'
   properties: {
     category: 'Cost'
-    amount: monthlyBudget
+    amount: effectiveBudget
     timeGrain: 'Monthly'
     timePeriod: {
       startDate: budgetStartDate
@@ -525,7 +532,7 @@ var startHereMarkdown = join([
   ''
   '**Decision models:** ${empty(decisionModelNames) ? 'none' : join(decisionModelNames, ', ')} at `${gatewayUrl}/decision/v1/systemone`'
   ''
-  '**Limits:** OpenAI API: ${monthlyTokensPerSubscription} tokens per subscription per month, within a shared budget of ${monthlyBudget} USD (${monthlyTokenQuota} tokens) per month. Decision API: ${decisionCallsPerMinute} calls per subscription per minute (excluded from the monthly token budget; covered by Cost Management alerts).'
+  '**Limits:** OpenAI API: ${monthlyTokensPerSubscription} tokens per subscription per month, within a shared monthly quota of ${monthlyTokenQuota} tokens across all callers. Decision API: ${decisionCallsPerMinute} calls per subscription per minute (excluded from the monthly token quota). Cost Management budget: ${effectiveBudget} in your billing currency.'
   ''
   '**Sign-in:** every call needs a subscription key (`api-key` header) and a Microsoft Entra token for `${entraAudience}` (`Authorization: Bearer` header).'
   ''
@@ -631,7 +638,7 @@ output decisionUrl string = '${gatewayUrl}/decision/v1/systemone'
 output playgroundUrl string = '${gatewayUrl}/playground'
 output openAiModels array = openAiModelNames
 output decisionModels array = decisionModelNames
-output monthlyBudgetUsd int = monthlyBudget
+output monthlyBudgetUsd int = effectiveBudget
 output monthlyTokenQuota int = monthlyTokenQuota
 output monthlyTokensPerSubscription int = monthlyTokensPerSubscription
 output deploymentType string = deploymentType

@@ -1,6 +1,7 @@
 {
   "registry": "azureml://registries/azure-huggingface",
   "hoursPerMonth": 730,
+  "gatewayMonthlyUsd": 500,
   "rateCentsPerAcceleratorHour": { "A100_80GB": 395, "H100_80GB": 791, "MI300_192GB": 791 },
   "ratesSource": "Azure retail prices API, Foundry Models / Managed Compute, Global, 2026-11-04",
   "models": {
