@@ -186,7 +186,7 @@ const form = {
             type: 'Microsoft.Common.InfoBox',
             options: {
               style: 'Info',
-              text: 'Every call is traced to Application Insights. Payload capture is off by default, so prompt and completion text is not stored; token usage is still in Foundry metrics. Turning it on adds token usage and the serving model to traces, and stores request and response text.',
+              text: 'Every call is traced to Application Insights, and Foundry diagnostic logs are sent to Log Analytics so Foundry request counts can be reconciled against gateway counts. Payload capture is off by default, so prompt and completion text is not stored; token counts come from Foundry metrics. Turning it on adds token usage and the serving model to traces, and stores request and response text.',
             },
           },
           {
@@ -194,6 +194,27 @@ const form = {
             type: 'Microsoft.Common.CheckBox',
             label: 'Capture request and response payloads in traces (adds token usage and model to traces; stores prompt and completion text)',
             defaultValue: false,
+          },
+          {
+            name: 'logRetentionDays',
+            type: 'Microsoft.Common.TextBox',
+            label: 'Log retention (days)',
+            defaultValue: '30',
+            toolTip: 'Days to retain logs in the Log Analytics workspace created by this template (30 to 730). Ignored when an existing workspace ID is provided.',
+            constraints: {
+              required: true,
+              regex: '^(3[0-9]|[4-9][0-9]|[1-6][0-9]{2}|7[0-2][0-9]|730)$',
+              validationMessage: 'Enter a whole number between 30 and 730.',
+            },
+          },
+          {
+            name: 'logAnalyticsWorkspaceId',
+            type: 'Microsoft.Common.TextBox',
+            label: 'Existing Log Analytics workspace resource ID (optional)',
+            toolTip: 'Resource ID of an existing central Log Analytics workspace or SIEM destination. Leave empty to create a new workspace in this resource group.',
+            constraints: {
+              required: false,
+            },
           },
         ],
       },
@@ -208,6 +229,8 @@ const form = {
       principalId: "[steps('access').principalId]",
       principalType: "[if(empty(steps('access').principalId), 'User', steps('access').principalType)]",
       payloadCapture: "[steps('telemetry').payloadCapture]",
+      logRetentionDays: "[int(steps('telemetry').logRetentionDays)]",
+      logAnalyticsWorkspaceId: "[steps('telemetry').logAnalyticsWorkspaceId]",
       monthlyBudget: 0,
     },
   },

@@ -14,7 +14,7 @@ Select **Deploy to Azure** to open the Azure portal form. In the form, choose th
 | Connector gateway with the same name | Connects the gateway to the [AI Gateway portal](https://ai.gateway.azure.com/ai-gateways) |
 | Azure AI Services account (Foundry) | Hosts model deployments (Global or Data Zone) with local keys disabled; only the gateway can call it |
 | Application Insights | Records gateway traces |
-| Log Analytics workspace | Stores trace data |
+| Log Analytics workspace | Stores gateway traces and Foundry diagnostic logs (or uses an existing workspace via `logAnalyticsWorkspaceId`; retention set by `logRetentionDays`, default 30 days) |
 | Workbook "Start here" | Shows live models, token usage, failures, and resource links in the Azure portal |
 | Cost Management budget | Sets a monthly budget with alerts at 80% actual spend and 100% forecast spend |
 
@@ -87,11 +87,15 @@ Each model alias has a token limit: every caller may use `tokensPerCallerPerDay`
 
 The Cost Management budget only alerts. To stop spend, run `setCostLimitCommand`: it adds a workspace cost limit that stops new requests once a caller's estimated model spend reaches `monthlyBudget` US dollars in a month. Edit the amount in the command to change it. The command replaces any existing workspace policies.
 
-## Traces
+## Traces and diagnostics
 
 Each call creates a trace in Application Insights that links the inbound request, the outbound Foundry call, and the managed identity token request by operation ID.
 
-Payload capture is on by default so the gateway can record token usage (`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`) and the serving model (`gen_ai.response.model`). When payload capture is on, Application Insights stores prompt and completion text. Set `payloadCapture` to `false` if your data policy does not allow this; traces then keep timing, status, and sizes, but report zero tokens.
+Payload capture is **off by default** (`payloadCapture = false`), so prompt and completion text is not stored in Application Insights (where any resource-group Reader could otherwise query it). With payload capture off, traces still record timing, status, and sizes, and **token counts come from Foundry metrics** (and `AzureMetrics` in Log Analytics). Set `payloadCapture` to `true` only if your data policy allows storing prompt and completion text and you want `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, and `gen_ai.response.model` on Application Insights trace spans.
+
+Foundry diagnostic settings (`allLogs` and `AllMetrics`) send request logs and metrics to Log Analytics so you can reconcile Foundry request counts against AI Gateway request counts and detect gateway bypass.
+
+Set `logRetentionDays` (30–730, default 30) to control retention on the workspace created by this template, or pass `logAnalyticsWorkspaceId` to send Application Insights traces and Foundry diagnostics to an existing central Log Analytics workspace or SIEM destination.
 
 ```kusto
 requests
@@ -123,7 +127,7 @@ az group create -n rg-sovai-provider-cloud -l eastus2
 az deployment group create -g rg-sovai-provider-cloud -f main.bicep
 ```
 
-Optional parameters: `selectedModels` (for example, `["gpt-6.1-sol","decision-1"]`), `deploymentType` (`GlobalStandard` or `DataZoneStandard`), `capacityOverride`, `tokensPerCallerPerDay`, `principalId`, `payloadCapture`, or a custom `models` list.
+Optional parameters: `selectedModels` (for example, `["gpt-6.1-sol","decision-1"]`), `deploymentType` (`GlobalStandard` or `DataZoneStandard`), `capacityOverride`, `tokensPerCallerPerDay`, `principalId`, `payloadCapture`, `logRetentionDays`, `logAnalyticsWorkspaceId`, or a custom `models` list.
 
 Compile `azuredeploy.json` from `main.bicep`:
 

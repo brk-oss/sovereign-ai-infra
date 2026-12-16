@@ -130,6 +130,13 @@ az deployment group create -g rg-sovai-litellm -f main.bicep -p publisherEmail=y
 az deployment group create -g rg-sovai-litellm -f main.bicep -p publisherEmail=you@example.com secretSeed=$(az keyvault secret show --vault-name <keyVaultName> -n secret-seed --query value -o tsv)
 ```
 
+## Observability and retention
+
+- **End-to-end correlation ID:** API Management preserves a caller's `x-request-id` (up to 128 characters) or generates one from `context.RequestId`, logs it in Application Insights with W3C correlation (`httpCorrelationProtocol: W3C`), echoes `x-request-id` on the response, and sends `x-request-id`, `x-ms-client-request-id`, `x-litellm-call-id`, and `x-litellm-trace-id` to LiteLLM. LiteLLM sets `forward_client_headers_to_llm_api: true` in YAML (rather than the UI, which is affected by an upstream bug) so `x-request-id` and `x-ms-client-request-id` reach Foundry, linking API Management, LiteLLM spend logs/traces, and Foundry request logs.
+- **Resource diagnostics:** Azure Monitor diagnostic settings (`allLogs` and `AllMetrics`) are enabled on Foundry, API Management, and Key Vault, sending audit and request logs to Log Analytics.
+- **Log retention and central workspace:** Set `logRetentionDays` (30–730, default 30) to configure retention on the Log Analytics workspace created by this template, or pass `logAnalyticsWorkspaceId` to send Application Insights traces, Container Apps logs, and all diagnostic logs to an existing central Log Analytics workspace or SIEM destination.
+- **Spend-log retention:** LiteLLM spend logs in PostgreSQL store Entra object IDs and user names. `spendLogRetentionDays` (default 30) sets `general_settings.maximum_spend_logs_retention_period` in YAML (checked daily) so historical spend records age out automatically.
+
 ## Administer LiteLLM
 
 LiteLLM's admin UI and API are reachable only from the virtual network (for example, from a jump host or VPN), at the `litellmInternalUrl` output. Sign in with the master key from Key Vault (`litellm-master-key`). Free LiteLLM single sign-on covers up to 5 administrators.

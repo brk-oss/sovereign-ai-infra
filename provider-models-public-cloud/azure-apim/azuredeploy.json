@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "5544023427340909456"
+      "templateHash": "13580719113947600665"
     }
   },
   "parameters": {
@@ -160,6 +160,22 @@
       "metadata": {
         "description": "First day of the Cost Management budget period. Defaults to the first day of the current month."
       }
+    },
+    "logRetentionDays": {
+      "type": "int",
+      "defaultValue": 30,
+      "minValue": 30,
+      "maxValue": 730,
+      "metadata": {
+        "description": "Days to retain logs in the Log Analytics workspace created by this template. Ignored when logAnalyticsWorkspaceId is set."
+      }
+    },
+    "logAnalyticsWorkspaceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional resource ID of an existing Log Analytics workspace (for example, a central workspace or SIEM destination). Leave empty to create a new workspace in this resource group."
+      }
     }
   },
   "variables": {
@@ -179,6 +195,8 @@
     "monthlyTokenQuota": "[div(mul(parameters('monthlyBudget'), 1000000), parameters('pricePerMillionTokens'))]",
     "cognitiveServicesUserRole": "a97b65f3-24c7-4388-baec-2e87135dc908",
     "validateEntraToken": "[format('<validate-azure-ad-token tenant-id=\"{0}\" header-name=\"Authorization\" failed-validation-httpcode=\"401\" failed-validation-error-message=\"Send a Microsoft Entra token for {1} in the Authorization header.\"><audiences><audience>{2}</audience></audiences></validate-azure-ad-token>', tenant().tenantId, parameters('entraAudience'), parameters('entraAudience'))]",
+    "useExistingLogWorkspace": "[not(empty(parameters('logAnalyticsWorkspaceId')))]",
+    "effectiveLogWorkspaceId": "[if(variables('useExistingLogWorkspace'), parameters('logAnalyticsWorkspaceId'), resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('apimName'))))]",
     "budgetContactEmails": "[if(empty(parameters('budgetAlertEmail')), createArray(), createArray(parameters('budgetAlertEmail')))]",
     "portalBase": "[format('https://portal.azure.com/#@{0}', tenant().tenantId)]",
     "dashboardName": "[format('start-{0}', variables('base'))]",
@@ -187,13 +205,14 @@
   },
   "resources": [
     {
+      "condition": "[not(variables('useExistingLogWorkspace'))]",
       "type": "Microsoft.OperationalInsights/workspaces",
       "apiVersion": "2023-09-01",
       "name": "[format('{0}-logs', variables('apimName'))]",
       "location": "[parameters('location')]",
       "tags": "[variables('tags')]",
       "properties": {
-        "retentionInDays": 30,
+        "retentionInDays": "[parameters('logRetentionDays')]",
         "sku": {
           "name": "PerGB2018"
         }
@@ -209,7 +228,7 @@
       "properties": {
         "Application_Type": "web",
         "IngestionMode": "LogAnalytics",
-        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('apimName')))]"
+        "WorkspaceResourceId": "[variables('effectiveLogWorkspaceId')]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('apimName')))]"
@@ -260,6 +279,31 @@
         }
       },
       "dependsOn": [
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+      "name": "to-log-analytics",
+      "properties": {
+        "workspaceId": "[variables('effectiveLogWorkspaceId')]",
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "enabled": true
+          }
+        ],
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('apimName')))]",
         "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
       ]
     },
@@ -320,11 +364,31 @@
       "properties": {
         "loggerId": "[resourceId('Microsoft.ApiManagement/service/loggers', variables('apimName'), 'appinsights')]",
         "alwaysLog": "allErrors",
+        "httpCorrelationProtocol": "W3C",
         "metrics": true,
         "verbosity": "information",
         "sampling": {
           "samplingType": "fixed",
           "percentage": 100
+        },
+        "frontend": {
+          "request": {
+            "headers": [
+              "x-request-id"
+            ]
+          },
+          "response": {
+            "headers": [
+              "x-request-id"
+            ]
+          }
+        },
+        "backend": {
+          "request": {
+            "headers": [
+              "x-request-id"
+            ]
+          }
         }
       },
       "dependsOn": [
@@ -333,12 +397,37 @@
       ]
     },
     {
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "scope": "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+      "name": "to-log-analytics",
+      "properties": {
+        "workspaceId": "[variables('effectiveLogWorkspaceId')]",
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "enabled": true
+          }
+        ],
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('apimName')))]"
+      ]
+    },
+    {
       "type": "Microsoft.ApiManagement/service/policies",
       "apiVersion": "2024-05-01",
       "name": "[format('{0}/{1}', variables('apimName'), 'policy')]",
       "properties": {
         "format": "rawxml",
-        "value": "[format('<policies><inbound><cors allow-credentials=\"true\" terminate-unmatched-request=\"false\"><allowed-origins><origin>{0}</origin><origin>{1}</origin></allowed-origins><allowed-methods preflight-result-max-age=\"300\"><method>*</method></allowed-methods><allowed-headers><header>*</header></allowed-headers><expose-headers><header>*</header></expose-headers></cors></inbound><backend><forward-request /></backend><outbound /><on-error /></policies>', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl, reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl)]"
+        "value": "[format('<policies><inbound><cors allow-credentials=\"true\" terminate-unmatched-request=\"false\"><allowed-origins><origin>{0}</origin><origin>{1}</origin></allowed-origins><allowed-methods preflight-result-max-age=\"300\"><method>*</method></allowed-methods><allowed-headers><header>*</header></allowed-headers><expose-headers><header>*</header></expose-headers></cors><set-variable name=\"requestId\" value=\"@{{ var id = context.Request.Headers.GetValueOrDefault(&quot;x-request-id&quot;, &quot;&quot;).Trim(); return !string.IsNullOrEmpty(id) &amp;&amp; id.Length &lt;= 128 ? id : context.RequestId.ToString(); }}\" /><set-header name=\"x-request-id\" exists-action=\"override\"><value>@((string)context.Variables[\"requestId\"])</value></set-header><set-header name=\"x-ms-client-request-id\" exists-action=\"override\"><value>@((string)context.Variables[\"requestId\"])</value></set-header></inbound><backend><forward-request /></backend><outbound><set-header name=\"x-request-id\" exists-action=\"override\"><value>@((string)context.Variables[\"requestId\"])</value></set-header></outbound><on-error /></policies>', reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').developerPortalUrl, reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01').gatewayUrl)]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]"

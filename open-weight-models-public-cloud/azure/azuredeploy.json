@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "15805199397930579163"
+      "templateHash": "5090696508396715673"
     }
   },
   "parameters": {
@@ -90,7 +90,23 @@
       "type": "bool",
       "defaultValue": false,
       "metadata": {
-        "description": "Capture request and response payloads in gateway traces. Off by default, so prompt and completion text is not stored. Turning it on adds token usage (gen_ai.usage.*) and model attributes to traces and stores prompt and completion text in Application Insights."
+        "description": "Capture request and response payloads in gateway traces. Off by default, so prompt and completion text is not stored. Turning it on adds token usage (gen_ai.usage.*) and model attributes to traces and stores prompt and completion text in Application Insights; with it off, token counts come from Foundry metrics."
+      }
+    },
+    "logRetentionDays": {
+      "type": "int",
+      "defaultValue": 30,
+      "minValue": 30,
+      "maxValue": 730,
+      "metadata": {
+        "description": "Days to retain logs in the Log Analytics workspace created by this template. Ignored when logAnalyticsWorkspaceId is set."
+      }
+    },
+    "logAnalyticsWorkspaceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional resource ID of an existing Log Analytics workspace (for example, a central workspace or SIEM destination). Leave empty to create a new workspace in this resource group."
       }
     },
     "monthlyBudget": {
@@ -339,6 +355,8 @@
     "aiGatewayUserRole": "caad7a21-134e-43f4-a550-c5ffc17e051c",
     "deployerId": "[deployer().objectId]",
     "grantExtraPrincipal": "[and(not(empty(parameters('principalId'))), not(equals(parameters('principalId'), variables('deployerId'))))]",
+    "useExistingLogWorkspace": "[not(empty(parameters('logAnalyticsWorkspaceId')))]",
+    "effectiveLogWorkspaceId": "[if(variables('useExistingLogWorkspace'), parameters('logAnalyticsWorkspaceId'), resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('gatewayName'))))]",
     "budgetContactEmails": "[if(empty(parameters('budgetAlertEmail')), createArray(), createArray(parameters('budgetAlertEmail')))]",
     "tokenAudience": "https://azure-api.net/aigateway",
     "portalBase": "[format('https://portal.azure.com/#@{0}', tenant().tenantId)]",
@@ -444,13 +462,14 @@
   },
   "resources": [
     {
+      "condition": "[not(variables('useExistingLogWorkspace'))]",
       "type": "Microsoft.OperationalInsights/workspaces",
       "apiVersion": "2023-09-01",
       "name": "[format('{0}-logs', variables('gatewayName'))]",
       "location": "[parameters('location')]",
       "tags": "[variables('tags')]",
       "properties": {
-        "retentionInDays": 30,
+        "retentionInDays": "[parameters('logRetentionDays')]",
         "sku": {
           "name": "PerGB2018"
         },
@@ -469,7 +488,7 @@
       "properties": {
         "Application_Type": "web",
         "IngestionMode": "LogAnalytics",
-        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('gatewayName')))]"
+        "WorkspaceResourceId": "[variables('effectiveLogWorkspaceId')]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('gatewayName')))]"
@@ -532,6 +551,31 @@
       "dependsOn": [
         "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
         "[resourceId('Microsoft.CognitiveServices/accounts/projects', variables('modelAccountName'), format('{0}-project', variables('modelAccountName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+      "name": "to-log-analytics",
+      "properties": {
+        "workspaceId": "[variables('effectiveLogWorkspaceId')]",
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "enabled": true
+          }
+        ],
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('gatewayName')))]",
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
       ]
     },
     {

@@ -84,8 +84,16 @@ param aliases array = [
   }
 ]
 
-@description('Capture request and response payloads in gateway traces. Required for token usage (gen_ai.usage.*) and model attributes in traces. Stores prompt and completion text in Application Insights; turn off if policy forbids it.')
-param payloadCapture bool = true
+@description('Capture request and response payloads in gateway traces. Off by default, so prompt and completion text is not stored. Turning it on adds token usage (gen_ai.usage.*) and model attributes to traces and stores prompt and completion text in Application Insights; with it off, token counts come from Foundry metrics.')
+param payloadCapture bool = false
+
+@minValue(30)
+@maxValue(730)
+@description('Days to retain logs in the Log Analytics workspace created by this template. Ignored when logAnalyticsWorkspaceId is set.')
+param logRetentionDays int = 30
+
+@description('Optional resource ID of an existing Log Analytics workspace (for example, a central workspace or SIEM destination). Leave empty to create a new workspace in this resource group.')
+param logAnalyticsWorkspaceId string = ''
 
 @minValue(1)
 @description('Monthly budget for this resource group, in the billing currency. Alerts fire at 80% of actual spend and 100% of forecast spend.')
@@ -162,12 +170,14 @@ var grantExtraPrincipal = !empty(principalId) && principalId != deployerId
 // ---------------------------------------------------------------------------
 // Gateway monitoring: Log Analytics and Application Insights.
 // ---------------------------------------------------------------------------
-resource gatewayLogs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
+var useExistingLogWorkspace = !empty(logAnalyticsWorkspaceId)
+
+resource gatewayLogs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = if (!useExistingLogWorkspace) {
   name: '${gatewayName}-logs'
   location: location
   tags: tags
   properties: {
-    retentionInDays: 30
+    retentionInDays: logRetentionDays
     sku: {
       name: 'PerGB2018'
     }
@@ -177,6 +187,8 @@ resource gatewayLogs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   }
 }
 
+var effectiveLogWorkspaceId = useExistingLogWorkspace ? logAnalyticsWorkspaceId : gatewayLogs.id
+
 resource gatewayInsights 'Microsoft.Insights/components@2020-02-02' = {
   name: '${gatewayName}-insights'
   location: location
@@ -185,7 +197,7 @@ resource gatewayInsights 'Microsoft.Insights/components@2020-02-02' = {
   properties: {
     Application_Type: 'web'
     IngestionMode: 'LogAnalytics'
-    WorkspaceResourceId: gatewayLogs.id
+    WorkspaceResourceId: effectiveLogWorkspaceId
   }
 }
 
@@ -240,6 +252,27 @@ resource deployments 'Microsoft.CognitiveServices/accounts/deployments@2026-09-0
 // No Cognitive Services User role for the deployer or principalId on the Foundry account: the
 // gateway is the only way in. With local keys disabled, nobody but the gateway's managed identity
 // can call the models directly.
+
+// Foundry request logs, to reconcile model calls against gateway calls and detect gateway bypass.
+resource modelDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  scope: modelAccount
+  name: 'to-log-analytics'
+  properties: {
+    workspaceId: effectiveLogWorkspaceId
+    logs: [
+      {
+        categoryGroup: 'allLogs'
+        enabled: true
+      }
+    ]
+    metrics: [
+      {
+        category: 'AllMetrics'
+        enabled: true
+      }
+    ]
+  }
+}
 
 // ---------------------------------------------------------------------------
 // AI Gateway: model provider, model registrations, aliases, telemetry, API key.
@@ -546,7 +579,7 @@ var startHereData = {
       content: union(logsItem, {
         query: '${usageBase} | summarize Tokens = sum(Tokens) by bin(timestamp, {TimeRange:grain}), Model | render timechart'
         title: 'Tokens by model'
-        noDataMessage: 'No calls in this time range yet.'
+        noDataMessage: 'No token data. Traces record tokens only with payload capture, which is off by default; Foundry metrics show token usage.'
         visualization: 'timechart'
       })
     }

@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "12506975425355619464"
+      "templateHash": "10836911178572475197"
     }
   },
   "parameters": {
@@ -180,9 +180,25 @@
     },
     "payloadCapture": {
       "type": "bool",
-      "defaultValue": true,
+      "defaultValue": false,
       "metadata": {
-        "description": "Capture request and response payloads in gateway traces. Required for token usage (gen_ai.usage.*) and model attributes in traces. Stores prompt and completion text in Application Insights; turn off if policy forbids it."
+        "description": "Capture request and response payloads in gateway traces. Off by default, so prompt and completion text is not stored. Turning it on adds token usage (gen_ai.usage.*) and model attributes to traces and stores prompt and completion text in Application Insights; with it off, token counts come from Foundry metrics."
+      }
+    },
+    "logRetentionDays": {
+      "type": "int",
+      "defaultValue": 30,
+      "minValue": 30,
+      "maxValue": 730,
+      "metadata": {
+        "description": "Days to retain logs in the Log Analytics workspace created by this template. Ignored when logAnalyticsWorkspaceId is set."
+      }
+    },
+    "logAnalyticsWorkspaceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional resource ID of an existing Log Analytics workspace (for example, a central workspace or SIEM destination). Leave empty to create a new workspace in this resource group."
       }
     },
     "monthlyBudget": {
@@ -258,6 +274,8 @@
     "aiGatewayUserRole": "caad7a21-134e-43f4-a550-c5ffc17e051c",
     "deployerId": "[deployer().objectId]",
     "grantExtraPrincipal": "[and(not(empty(parameters('principalId'))), not(equals(parameters('principalId'), variables('deployerId'))))]",
+    "useExistingLogWorkspace": "[not(empty(parameters('logAnalyticsWorkspaceId')))]",
+    "effectiveLogWorkspaceId": "[if(variables('useExistingLogWorkspace'), parameters('logAnalyticsWorkspaceId'), resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('gatewayName'))))]",
     "budgetContactEmails": "[if(empty(parameters('budgetAlertEmail')), createArray(), createArray(parameters('budgetAlertEmail')))]",
     "tokenAudience": "https://azure-api.net/aigateway",
     "aliasNames": "[map(variables('allAliases'), lambda('a', lambdaVariables('a').name))]",
@@ -362,13 +380,14 @@
   },
   "resources": [
     {
+      "condition": "[not(variables('useExistingLogWorkspace'))]",
       "type": "Microsoft.OperationalInsights/workspaces",
       "apiVersion": "2023-09-01",
       "name": "[format('{0}-logs', variables('gatewayName'))]",
       "location": "[parameters('location')]",
       "tags": "[variables('tags')]",
       "properties": {
-        "retentionInDays": 30,
+        "retentionInDays": "[parameters('logRetentionDays')]",
         "sku": {
           "name": "PerGB2018"
         },
@@ -387,7 +406,7 @@
       "properties": {
         "Application_Type": "web",
         "IngestionMode": "LogAnalytics",
-        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('gatewayName')))]"
+        "WorkspaceResourceId": "[variables('effectiveLogWorkspaceId')]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('gatewayName')))]"
@@ -432,6 +451,31 @@
       },
       "properties": "[union(createObject('model', createObject('format', variables('effectiveModels')[copyIndex()].format, 'name', variables('effectiveModels')[copyIndex()].name, 'version', variables('effectiveModels')[copyIndex()].version)), if(equals(variables('effectiveModels')[copyIndex()].format, 'Anthropic'), createObject('modelProviderData', createObject('organizationName', parameters('organizationName'), 'industry', parameters('industry'), 'countryCode', parameters('countryCode'))), createObject()))]",
       "dependsOn": [
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+      "name": "to-log-analytics",
+      "properties": {
+        "workspaceId": "[variables('effectiveLogWorkspaceId')]",
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "enabled": true
+          }
+        ],
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('{0}-logs', variables('gatewayName')))]",
         "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
       ]
     },
@@ -647,7 +691,7 @@
         "displayName": "[format('Start here: {0}', variables('gatewayName'))]",
         "category": "workbook",
         "sourceId": "[toLower(resourceGroup().id)]",
-        "serializedData": "[string(createObject('version', 'Notebook/1.0', 'items', createArray(createObject('type', 1, 'name', 'intro', 'content', createObject('json', join(createArray('## Your AI Gateway is ready', '', format('Call models at **{0}** with your Microsoft Entra account. The account that deployed this stack already has access. Give others access with the **AI Gateway User** role.', format('https://{0}/', coalesce(tryGet(tryGet(reference(resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')), '2025-09-01-preview'), 'frontend'), 'defaultHostname'), ''))), '', '```bash', format('TOKEN=$(az account get-access-token --resource {0} --query accessToken -o tsv)', variables('tokenAudience')), format('curl -s {0} -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{1}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', format('{0}default/models/openai/v1/chat/completions', format('https://{0}/', coalesce(tryGet(tryGet(reference(resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')), '2025-09-01-preview'), 'frontend'), 'defaultHostname'), ''))), variables('firstModel')), '```', '', format('The monthly budget is **{0}** in your billing currency.{1}', parameters('monthlyBudget'), if(greater(parameters('tokensPerCallerPerDay'), 0), format(' Each caller may use **{0}** tokens a day per model; over that, calls return 429 until the limit resets.', parameters('tokensPerCallerPerDay')), ''))), '\n'))), createObject('type', 11, 'name', 'actions', 'content', createObject('version', 'LinkItem/1.0', 'style', 'toolbar', 'links', variables('startHereLinks'))), createObject('type', 3, 'name', 'models', 'content', createObject('version', 'KqlItem/1.0', 'query', string(variables('aliasesQuery')), 'size', 1, 'title', 'Models you can call', 'noDataMessage', 'No models yet. Check that the deployment finished.', 'queryType', 12, 'visualization', 'table')), createObject('type', 9, 'name', 'time', 'content', createObject('version', 'KqlParameterItem/1.0', 'style', 'pills', 'queryType', 0, 'resourceType', 'microsoft.insights/components', 'parameters', createArray(createObject('id', guid(resourceGroup().id, variables('base'), 'start-here-time'), 'version', 'KqlParameterItem/1.0', 'name', 'TimeRange', 'label', 'Time range', 'type', 4, 'isRequired', true(), 'value', createObject('durationMs', 86400000), 'typeSettings', createObject('selectableValues', createArray(createObject('durationMs', 3600000), createObject('durationMs', 86400000), createObject('durationMs', 604800000), createObject('durationMs', json('2592000000'))), 'allowCustom', true()))))), createObject('type', 3, 'name', 'tokens', 'customWidth', '50', 'content', union(variables('logsItem'), createObject('query', format('{0} | summarize Tokens = sum(Tokens) by bin(timestamp, {{TimeRange:grain}}), Model | render timechart', variables('usageBase')), 'title', 'Tokens by model', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'timechart'))), createObject('type', 3, 'name', 'failures', 'customWidth', '50', 'content', union(variables('logsItem'), createObject('query', 'requests | where name has \"/default/models/\" | summarize Calls = count(), Failed = countif(success == false) by bin(timestamp, {TimeRange:grain}) | render timechart', 'title', 'Calls and failures', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'timechart'))), createObject('type', 3, 'name', 'calls', 'content', union(variables('logsItem'), createObject('query', format('{0} | summarize Calls = count(), Failed = countif(success == false), Tokens = sum(Tokens), AvgMs = round(avg(duration), 0) by Model, Operation = name | order by Calls desc', variables('usageBase')), 'title', 'Calls by model', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'table')))), 'isLocked', false(), 'fallbackResourceIds', createArray(resourceGroup().id)))]",
+        "serializedData": "[string(createObject('version', 'Notebook/1.0', 'items', createArray(createObject('type', 1, 'name', 'intro', 'content', createObject('json', join(createArray('## Your AI Gateway is ready', '', format('Call models at **{0}** with your Microsoft Entra account. The account that deployed this stack already has access. Give others access with the **AI Gateway User** role.', format('https://{0}/', coalesce(tryGet(tryGet(reference(resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')), '2025-09-01-preview'), 'frontend'), 'defaultHostname'), ''))), '', '```bash', format('TOKEN=$(az account get-access-token --resource {0} --query accessToken -o tsv)', variables('tokenAudience')), format('curl -s {0} -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{1}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', format('{0}default/models/openai/v1/chat/completions', format('https://{0}/', coalesce(tryGet(tryGet(reference(resourceId('Microsoft.ApiManagement/aigateways', variables('gatewayName')), '2025-09-01-preview'), 'frontend'), 'defaultHostname'), ''))), variables('firstModel')), '```', '', format('The monthly budget is **{0}** in your billing currency.{1}', parameters('monthlyBudget'), if(greater(parameters('tokensPerCallerPerDay'), 0), format(' Each caller may use **{0}** tokens a day per model; over that, calls return 429 until the limit resets.', parameters('tokensPerCallerPerDay')), ''))), '\n'))), createObject('type', 11, 'name', 'actions', 'content', createObject('version', 'LinkItem/1.0', 'style', 'toolbar', 'links', variables('startHereLinks'))), createObject('type', 3, 'name', 'models', 'content', createObject('version', 'KqlItem/1.0', 'query', string(variables('aliasesQuery')), 'size', 1, 'title', 'Models you can call', 'noDataMessage', 'No models yet. Check that the deployment finished.', 'queryType', 12, 'visualization', 'table')), createObject('type', 9, 'name', 'time', 'content', createObject('version', 'KqlParameterItem/1.0', 'style', 'pills', 'queryType', 0, 'resourceType', 'microsoft.insights/components', 'parameters', createArray(createObject('id', guid(resourceGroup().id, variables('base'), 'start-here-time'), 'version', 'KqlParameterItem/1.0', 'name', 'TimeRange', 'label', 'Time range', 'type', 4, 'isRequired', true(), 'value', createObject('durationMs', 86400000), 'typeSettings', createObject('selectableValues', createArray(createObject('durationMs', 3600000), createObject('durationMs', 86400000), createObject('durationMs', 604800000), createObject('durationMs', json('2592000000'))), 'allowCustom', true()))))), createObject('type', 3, 'name', 'tokens', 'customWidth', '50', 'content', union(variables('logsItem'), createObject('query', format('{0} | summarize Tokens = sum(Tokens) by bin(timestamp, {{TimeRange:grain}}), Model | render timechart', variables('usageBase')), 'title', 'Tokens by model', 'noDataMessage', 'No token data. Traces record tokens only with payload capture, which is off by default; Foundry metrics show token usage.', 'visualization', 'timechart'))), createObject('type', 3, 'name', 'failures', 'customWidth', '50', 'content', union(variables('logsItem'), createObject('query', 'requests | where name has \"/default/models/\" | summarize Calls = count(), Failed = countif(success == false) by bin(timestamp, {TimeRange:grain}) | render timechart', 'title', 'Calls and failures', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'timechart'))), createObject('type', 3, 'name', 'calls', 'content', union(variables('logsItem'), createObject('query', format('{0} | summarize Calls = count(), Failed = countif(success == false), Tokens = sum(Tokens), AvgMs = round(avg(duration), 0) by Model, Operation = name | order by Calls desc', variables('usageBase')), 'title', 'Calls by model', 'noDataMessage', 'No calls in this time range yet.', 'visualization', 'table')))), 'isLocked', false(), 'fallbackResourceIds', createArray(resourceGroup().id)))]",
         "version": "Notebook/1.0"
       },
       "dependsOn": [
