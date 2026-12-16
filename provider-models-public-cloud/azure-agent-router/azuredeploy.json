@@ -1,0 +1,898 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.48.1.52935",
+      "templateHash": "10925933084489409298"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "eastus2",
+      "allowedValues": [
+        "eastus2",
+        "swedencentral"
+      ],
+      "metadata": {
+        "description": "Region for every resource."
+      }
+    },
+    "namePrefix": {
+      "type": "string",
+      "defaultValue": "sovai",
+      "minLength": 3,
+      "maxLength": 8,
+      "metadata": {
+        "description": "Short lowercase prefix for resource names."
+      }
+    },
+    "models": {
+      "type": "array",
+      "defaultValue": [
+        {
+          "name": "gpt-6.1-sol",
+          "version": "2026-09-29",
+          "capacity": 20
+        },
+        {
+          "name": "gpt-6-sol",
+          "version": "2026-09-22",
+          "capacity": 20
+        },
+        {
+          "name": "gpt-6-luna",
+          "version": "2026-09-22",
+          "capacity": 20
+        },
+        {
+          "name": "gpt-6-astra",
+          "version": "2026-09-03",
+          "capacity": 20
+        }
+      ],
+      "metadata": {
+        "description": "Foundry model deployments. Fields: name, version, capacity; optional deploymentName (defaults to name). OpenAI-format models only: Agent Router calls Foundry's OpenAI v1 API."
+      }
+    },
+    "deploymentType": {
+      "type": "string",
+      "defaultValue": "GlobalStandard",
+      "allowedValues": [
+        "GlobalStandard",
+        "DataZoneStandard"
+      ],
+      "metadata": {
+        "description": "Deployment type for every model. GlobalStandard can process requests in any Azure region. DataZoneStandard keeps processing inside the data zone of the region (United States for East US 2, European Union for Sweden Central)."
+      }
+    },
+    "entraAudience": {
+      "type": "string",
+      "metadata": {
+        "description": "Audience that callers' Microsoft Entra tokens must carry: the Application ID URI of the app registration that represents this API (api://<client-id>). The Azure CLI requests v1 tokens, whose audience is the Application ID URI."
+      }
+    },
+    "userMonthlyTokens": {
+      "type": "int",
+      "defaultValue": 20000000,
+      "minValue": 1,
+      "metadata": {
+        "description": "Tokens (input plus output) each caller may use per month, enforced by Envoy Gateway's global rate limit keyed on the caller's Entra object ID."
+      }
+    },
+    "userRequestsPerMinute": {
+      "type": "int",
+      "defaultValue": 60,
+      "minValue": 1,
+      "metadata": {
+        "description": "Requests each caller may send per minute (all models together)."
+      }
+    },
+    "userTokensPerMinute": {
+      "type": "int",
+      "defaultValue": 10000,
+      "minValue": 1,
+      "metadata": {
+        "description": "Tokens (input plus output) each caller may use per minute (all models together), so one caller can't use up a deployment's tokens-per-minute quota for everyone. Each default deployment has 20,000 tokens per minute (capacity 20)."
+      }
+    },
+    "kubernetesVersion": {
+      "type": "string",
+      "defaultValue": "1.36",
+      "metadata": {
+        "description": "Kubernetes version for AKS."
+      }
+    },
+    "nodeVmSize": {
+      "type": "string",
+      "defaultValue": "Standard_D4s_v5",
+      "metadata": {
+        "description": "VM size for the AKS system node pool, which also runs the gateway."
+      }
+    },
+    "minNodes": {
+      "type": "int",
+      "defaultValue": 2,
+      "minValue": 2,
+      "maxValue": 10,
+      "metadata": {
+        "description": "Fewest nodes in the pool (the autoscaler minimum)."
+      }
+    },
+    "maxNodes": {
+      "type": "int",
+      "defaultValue": 4,
+      "minValue": 2,
+      "maxValue": 20,
+      "metadata": {
+        "description": "Most nodes in the pool (the autoscaler maximum)."
+      }
+    },
+    "aksTier": {
+      "type": "string",
+      "defaultValue": "Free",
+      "allowedValues": [
+        "Free",
+        "Standard"
+      ],
+      "metadata": {
+        "description": "AKS control plane tier. Free has no uptime SLA and suits a prototype; Standard ($0.10 an hour) adds the SLA."
+      }
+    },
+    "gatewayDnsLabel": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "DNS label for the gateway's public IP. The gateway is served at https://<label>.<region>.cloudapp.azure.com. Defaults to a unique label."
+      }
+    },
+    "monthlyBudget": {
+      "type": "int",
+      "defaultValue": 600,
+      "minValue": 1,
+      "metadata": {
+        "description": "Monthly budget for this resource group, in the billing currency. Alerts fire at 80% of actual spend and 100% of forecast spend."
+      }
+    },
+    "alertEmail": {
+      "type": "string",
+      "metadata": {
+        "description": "Email address for operational alerts (gateway availability, certificate expiry, Foundry 401 and 429, rate limit service errors) and budget alerts. Resource group owners also get budget alerts."
+      }
+    },
+    "maintenanceDay": {
+      "type": "string",
+      "defaultValue": "Sunday",
+      "allowedValues": [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday"
+      ],
+      "metadata": {
+        "description": "Day of the weekly maintenance window in which AKS applies Kubernetes patch upgrades and node image updates."
+      }
+    },
+    "maintenanceStartTime": {
+      "type": "string",
+      "defaultValue": "02:00",
+      "metadata": {
+        "description": "Start of the weekly maintenance window, HH:mm in UTC. The window lasts 4 hours."
+      }
+    },
+    "budgetStartDate": {
+      "type": "string",
+      "defaultValue": "[utcNow('yyyy-MM-01')]",
+      "metadata": {
+        "description": "First day of the budget period. Pass the original start date when you redeploy in a later month."
+      }
+    }
+  },
+  "variables": {
+    "token": "[take(toLower(uniqueString(resourceGroup().id, parameters('namePrefix'))), 6)]",
+    "base": "[format('{0}-{1}', toLower(parameters('namePrefix')), variables('token'))]",
+    "tags": {
+      "sovereign-ai-variant": "provider-models-public-cloud",
+      "sovereign-ai-gateway": "agent-router"
+    },
+    "modelAccountName": "[format('aimodels-{0}', variables('base'))]",
+    "clusterName": "[format('aks-{0}', variables('base'))]",
+    "dnsLabel": "[if(empty(parameters('gatewayDnsLabel')), format('agentrouter-{0}', variables('base')), parameters('gatewayDnsLabel'))]",
+    "gatewayNamespace": "agent-router",
+    "tokenMinterServiceAccount": "foundry-token-minter",
+    "cognitiveServicesOpenAiUserRole": "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",
+    "networkContributorRole": "4d97b98b-1d4f-4787-a291-c67834d212e7",
+    "aksRbacClusterAdminRole": "b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b",
+    "foundryZones": [
+      "privatelink.cognitiveservices.azure.com",
+      "privatelink.openai.azure.com",
+      "privatelink.services.ai.azure.com"
+    ],
+    "maintenanceWindow": {
+      "schedule": {
+        "weekly": {
+          "intervalWeeks": 1,
+          "dayOfWeek": "[parameters('maintenanceDay')]"
+        }
+      },
+      "durationHours": 4,
+      "utcOffset": "+00:00",
+      "startTime": "[parameters('maintenanceStartTime')]"
+    },
+    "appInsightsTables": [
+      "AppTraces",
+      "AppDependencies",
+      "AppRequests",
+      "AppMetrics",
+      "AppExceptions",
+      "AppAvailabilityResults"
+    ],
+    "accessLogAlertQuery": "AppTraces\n| where AppRoleName == \"agent-router-envoy\"\n| extend status = toint(Properties.status), rflags = tostring(Properties.response_flags), upstream = tostring(Properties.upstream_host)\n// Envoy logs empty fields as \"-\". A response with an upstream host came from Foundry.\n| extend from_foundry = upstream !in (\"\", \"-\")\n| extend cause = case(\n    status == 401 and from_foundry, \"Foundry 401: minted token expired or Foundry role missing\",\n    status == 500 and rflags has \"RLSE\", \"Rate limit service error: requests fail closed\",\n    status == 429 and from_foundry, \"Foundry 429: deployment quota exhausted\",\n    \"\")\n| where isnotempty(cause)\n| project TimeGenerated, cause, status, rflags, upstream\n",
+    "budgetContactEmails": [
+      "[parameters('alertEmail')]"
+    ],
+    "tokenCommand": "[format('az account get-access-token --resource {0} --query accessToken -o tsv', parameters('entraAudience'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2024-05-01",
+      "name": "[format('vnet-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.41.0.0/16"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "snet-aks",
+            "properties": {
+              "addressPrefix": "10.41.0.0/22"
+            }
+          },
+          {
+            "name": "snet-endpoints",
+            "properties": {
+              "addressPrefix": "10.41.4.0/24"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "copy": {
+        "name": "foundryDns",
+        "count": "[length(variables('foundryZones'))]"
+      },
+      "type": "Microsoft.Network/privateDnsZones",
+      "apiVersion": "2024-06-01",
+      "name": "[variables('foundryZones')[copyIndex()]]",
+      "location": "global",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "copy": {
+        "name": "foundryDnsLinks",
+        "count": "[length(variables('foundryZones'))]"
+      },
+      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+      "apiVersion": "2024-06-01",
+      "name": "[format('{0}/{1}', variables('foundryZones')[copyIndex()], format('link-{0}', variables('base')))]",
+      "location": "global",
+      "properties": {
+        "registrationEnabled": false,
+        "virtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', variables('foundryZones')[copyIndex()])]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2024-05-01",
+      "name": "[format('pip-gateway-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static",
+        "publicIPAddressVersion": "IPv4",
+        "dnsSettings": {
+          "domainNameLabel": "[variables('dnsLabel')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "apiVersion": "2023-09-01",
+      "name": "[format('log-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "retentionInDays": 30,
+        "sku": {
+          "name": "PerGB2018"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/components",
+      "apiVersion": "2020-02-02",
+      "name": "[format('appi-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "kind": "web",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "Application_Type": "web",
+        "IngestionMode": "LogAnalytics",
+        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.CognitiveServices/accounts",
+      "apiVersion": "2026-09-01",
+      "name": "[variables('modelAccountName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "AIServices",
+      "sku": {
+        "name": "S0"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "allowProjectManagement": false,
+        "customSubDomainName": "[variables('modelAccountName')]",
+        "disableLocalAuth": true,
+        "publicNetworkAccess": "Disabled",
+        "networkAcls": {
+          "defaultAction": "Deny"
+        }
+      }
+    },
+    {
+      "copy": {
+        "name": "deployments",
+        "count": "[length(parameters('models'))]",
+        "mode": "serial",
+        "batchSize": 1
+      },
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "apiVersion": "2026-09-01",
+      "name": "[format('{0}/{1}', variables('modelAccountName'), coalesce(tryGet(parameters('models')[copyIndex()], 'deploymentName'), parameters('models')[copyIndex()].name))]",
+      "sku": {
+        "name": "[parameters('deploymentType')]",
+        "capacity": "[parameters('models')[copyIndex()].capacity]"
+      },
+      "properties": {
+        "model": {
+          "format": "OpenAI",
+          "name": "[parameters('models')[copyIndex()].name]",
+          "version": "[parameters('models')[copyIndex()].version]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints",
+      "apiVersion": "2024-05-01",
+      "name": "[format('pe-{0}', variables('modelAccountName'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "subnet": {
+          "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base'))), '2024-05-01').subnets[1].id]"
+        },
+        "privateLinkServiceConnections": [
+          {
+            "name": "foundry",
+            "properties": {
+              "privateLinkServiceId": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+              "groupIds": [
+                "account"
+              ]
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "apiVersion": "2024-05-01",
+      "name": "[format('{0}/{1}', format('pe-{0}', variables('modelAccountName')), 'default')]",
+      "properties": {
+        "copy": [
+          {
+            "name": "privateDnsZoneConfigs",
+            "count": "[length(variables('foundryZones'))]",
+            "input": {
+              "name": "[replace(variables('foundryZones')[copyIndex('privateDnsZoneConfigs')], '.', '-')]",
+              "properties": {
+                "privateDnsZoneId": "[resourceId('Microsoft.Network/privateDnsZones', variables('foundryZones')[copyIndex('privateDnsZoneConfigs')])]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "foundryDns",
+        "[resourceId('Microsoft.Network/privateEndpoints', format('pe-{0}', variables('modelAccountName')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+      "name": "to-log-analytics",
+      "properties": {
+        "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]",
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "enabled": true
+          }
+        ],
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]",
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ContainerService/managedClusters",
+      "apiVersion": "2026-06-01",
+      "name": "[variables('clusterName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Base",
+        "tier": "[parameters('aksTier')]"
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "kubernetesVersion": "[parameters('kubernetesVersion')]",
+        "dnsPrefix": "[variables('clusterName')]",
+        "enableRBAC": true,
+        "disableLocalAccounts": true,
+        "aadProfile": {
+          "managed": true,
+          "enableAzureRBAC": true,
+          "tenantID": "[tenant().tenantId]"
+        },
+        "oidcIssuerProfile": {
+          "enabled": true
+        },
+        "securityProfile": {
+          "workloadIdentity": {
+            "enabled": true
+          }
+        },
+        "autoUpgradeProfile": {
+          "upgradeChannel": "patch",
+          "nodeOSUpgradeChannel": "NodeImage"
+        },
+        "agentPoolProfiles": [
+          {
+            "name": "system",
+            "mode": "System",
+            "vmSize": "[parameters('nodeVmSize')]",
+            "osType": "Linux",
+            "osSKU": "AzureLinux",
+            "osDiskSizeGB": 128,
+            "osDiskType": "Managed",
+            "count": "[parameters('minNodes')]",
+            "minCount": "[parameters('minNodes')]",
+            "maxCount": "[parameters('maxNodes')]",
+            "enableAutoScaling": true,
+            "vnetSubnetID": "[reference(resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base'))), '2024-05-01').subnets[0].id]",
+            "type": "VirtualMachineScaleSets",
+            "upgradeSettings": {
+              "maxSurge": "1"
+            }
+          }
+        ],
+        "networkProfile": {
+          "networkPlugin": "azure",
+          "networkPluginMode": "overlay",
+          "podCidr": "192.168.0.0/16",
+          "serviceCidr": "10.0.0.0/16",
+          "dnsServiceIP": "10.0.0.10",
+          "loadBalancerSku": "standard",
+          "outboundType": "loadBalancer"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base')))]",
+      "name": "[guid(resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base'))), resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName')), variables('networkContributorRole'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName')), '2026-06-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('networkContributorRole'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName'))]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]",
+      "name": "[guid(resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base'))), resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName')), variables('networkContributorRole'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName')), '2026-06-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('networkContributorRole'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName'))]",
+      "name": "[guid(resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName')), deployer().objectId, variables('aksRbacClusterAdminRole'))]",
+      "properties": {
+        "principalId": "[deployer().objectId]",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('aksRbacClusterAdminRole'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ContainerService/managedClusters/maintenanceConfigurations",
+      "apiVersion": "2026-06-01",
+      "name": "[format('{0}/{1}', variables('clusterName'), 'aksManagedAutoUpgradeSchedule')]",
+      "properties": {
+        "maintenanceWindow": "[variables('maintenanceWindow')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ContainerService/managedClusters/maintenanceConfigurations",
+      "apiVersion": "2026-06-01",
+      "name": "[format('{0}/{1}', variables('clusterName'), 'aksManagedNodeOSUpgradeSchedule')]",
+      "properties": {
+        "maintenanceWindow": "[variables('maintenanceWindow')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[format('id-foundry-minter-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials",
+      "apiVersion": "2023-01-31",
+      "name": "[format('{0}/{1}', format('id-foundry-minter-{0}', variables('base')), format('aks-{0}', variables('tokenMinterServiceAccount')))]",
+      "properties": {
+        "issuer": "[reference(resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName')), '2026-06-01').oidcIssuerProfile.issuerURL]",
+        "subject": "[format('system:serviceaccount:{0}:{1}', variables('gatewayNamespace'), variables('tokenMinterServiceAccount'))]",
+        "audiences": [
+          "api://AzureADTokenExchange"
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName'))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
+      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base'))), variables('cognitiveServicesOpenAiUserRole'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base'))), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('cognitiveServicesOpenAiUserRole'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base')))]",
+        "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "appTableRetention",
+        "count": "[length(variables('appInsightsTables'))]",
+        "mode": "serial",
+        "batchSize": 1
+      },
+      "type": "Microsoft.OperationalInsights/workspaces/tables",
+      "apiVersion": "2023-09-01",
+      "name": "[format('{0}/{1}', format('log-{0}', variables('base')), variables('appInsightsTables')[copyIndex()])]",
+      "properties": {
+        "retentionInDays": 90,
+        "totalRetentionInDays": 90
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]",
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/actionGroups",
+      "apiVersion": "2023-01-01",
+      "name": "[format('ag-gateway-{0}', variables('base'))]",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "groupShortName": "agentrouter",
+        "enabled": true,
+        "emailReceivers": [
+          {
+            "name": "operator",
+            "emailAddress": "[parameters('alertEmail')]",
+            "useCommonAlertSchema": true
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Insights/webtests",
+      "apiVersion": "2022-06-15",
+      "name": "[format('webtest-gateway-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "kind": "standard",
+      "tags": "[union(variables('tags'), createObject(format('hidden-link:{0}', resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))), 'Resource'))]",
+      "properties": {
+        "SyntheticMonitorId": "[format('webtest-gateway-{0}', variables('base'))]",
+        "Name": "Gateway answers 401 without a token; certificate valid 14+ days",
+        "Enabled": true,
+        "Frequency": 900,
+        "Timeout": 30,
+        "Kind": "standard",
+        "RetryEnabled": true,
+        "Locations": [
+          {
+            "Id": "us-va-ash-azr"
+          },
+          {
+            "Id": "us-tx-sn1-azr"
+          },
+          {
+            "Id": "us-il-ch1-azr"
+          }
+        ],
+        "Request": {
+          "RequestUrl": "[format('{0}/v1/models', format('https://{0}', reference(resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base'))), '2024-05-01').dnsSettings.fqdn))]",
+          "HttpVerb": "GET",
+          "ParseDependentRequests": false
+        },
+        "ValidationRules": {
+          "ExpectedHttpStatusCode": 401,
+          "IgnoreHttpStatusCode": false,
+          "SSLCheck": true,
+          "SSLCertRemainingLifetimeCheck": 14
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base')))]",
+        "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/metricAlerts",
+      "apiVersion": "2018-03-01",
+      "name": "[format('alert-gateway-availability-{0}', variables('base'))]",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "description": "The gateway failed its availability test (not answering 401 without a token, or TLS certificate expiring within 14 days) from at least 2 of 3 locations.",
+        "severity": 1,
+        "enabled": true,
+        "scopes": [
+          "[resourceId('Microsoft.Insights/webtests', format('webtest-gateway-{0}', variables('base')))]",
+          "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "odata.type": "Microsoft.Azure.Monitor.WebtestLocationAvailabilityCriteria",
+          "webTestId": "[resourceId('Microsoft.Insights/webtests', format('webtest-gateway-{0}', variables('base')))]",
+          "componentId": "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]",
+          "failedLocationCount": 2
+        },
+        "actions": [
+          {
+            "actionGroupId": "[resourceId('Microsoft.Insights/actionGroups', format('ag-gateway-{0}', variables('base')))]"
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/actionGroups', format('ag-gateway-{0}', variables('base')))]",
+        "[resourceId('Microsoft.Insights/webtests', format('webtest-gateway-{0}', variables('base')))]",
+        "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-12-01",
+      "name": "[format('alert-gateway-errors-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "LogAlert",
+      "properties": {
+        "displayName": "Agent Router: Foundry 401, rate limit service errors, Foundry 429",
+        "description": "Fires on any Foundry 401 (minted token), 500 with response flag RLSE (rate limit service), or Foundry 429 in the access logs. Dimension cause says which.",
+        "severity": 2,
+        "enabled": true,
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT5M",
+        "scopes": [
+          "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+        ],
+        "criteria": {
+          "allOf": [
+            {
+              "query": "[variables('accessLogAlertQuery')]",
+              "timeAggregation": "Count",
+              "operator": "GreaterThan",
+              "threshold": 0,
+              "dimensions": [
+                {
+                  "name": "cause",
+                  "operator": "Include",
+                  "values": [
+                    "*"
+                  ]
+                }
+              ],
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[resourceId('Microsoft.Insights/actionGroups', format('ag-gateway-{0}', variables('base')))]"
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/actionGroups', format('ag-gateway-{0}', variables('base')))]",
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Consumption/budgets",
+      "apiVersion": "2023-11-01",
+      "name": "[format('budget-{0}', variables('base'))]",
+      "properties": {
+        "category": "Cost",
+        "amount": "[parameters('monthlyBudget')]",
+        "timeGrain": "Monthly",
+        "timePeriod": {
+          "startDate": "[parameters('budgetStartDate')]"
+        },
+        "notifications": {
+          "actual80": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": 80,
+            "thresholdType": "Actual",
+            "contactRoles": [
+              "Owner"
+            ],
+            "contactEmails": "[variables('budgetContactEmails')]"
+          },
+          "forecast100": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": 100,
+            "thresholdType": "Forecasted",
+            "contactRoles": [
+              "Owner"
+            ],
+            "contactEmails": "[variables('budgetContactEmails')]"
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "clusterName": {
+      "type": "string",
+      "value": "[variables('clusterName')]"
+    },
+    "gatewayUrl": {
+      "type": "string",
+      "metadata": {
+        "description": "Base URL for clients. OpenAI clients use <gatewayUrl>/v1."
+      },
+      "value": "[format('https://{0}', reference(resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base'))), '2024-05-01').dnsSettings.fqdn)]"
+    },
+    "tokenAudience": {
+      "type": "string",
+      "value": "[parameters('entraAudience')]"
+    },
+    "models": {
+      "type": "array",
+      "value": "[map(parameters('models'), lambda('m', coalesce(tryGet(lambdaVariables('m'), 'deploymentName'), lambdaVariables('m').name)))]"
+    },
+    "tryIt": {
+      "type": "string",
+      "value": "[format('TOKEN=$({0}); curl -s {1}/v1/chat/completions -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d ''{{\"model\":\"{2}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello\"}}]}}''', variables('tokenCommand'), format('https://{0}', reference(resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base'))), '2024-05-01').dnsSettings.fqdn), coalesce(tryGet(parameters('models')[0], 'deploymentName'), parameters('models')[0].name))]"
+    },
+    "appInsightsName": {
+      "type": "string",
+      "value": "[format('appi-{0}', variables('base'))]"
+    },
+    "foundryAccountName": {
+      "type": "string",
+      "value": "[variables('modelAccountName')]"
+    },
+    "clusterSettings": {
+      "type": "object",
+      "metadata": {
+        "description": "Settings for scripts/install.sh. None of them is a secret; the script reads the Application Insights connection string itself."
+      },
+      "value": {
+        "GATEWAY_NAMESPACE": "[variables('gatewayNamespace')]",
+        "GATEWAY_HOST": "[reference(resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base'))), '2024-05-01').dnsSettings.fqdn]",
+        "GATEWAY_PUBLIC_IP_NAME": "[format('pip-gateway-{0}', variables('base'))]",
+        "GATEWAY_PUBLIC_IP_RESOURCE_GROUP": "[resourceGroup().name]",
+        "FOUNDRY_HOST": "[format('{0}.openai.azure.com', variables('modelAccountName'))]",
+        "MODELS": "[join(map(parameters('models'), lambda('m', coalesce(tryGet(lambdaVariables('m'), 'deploymentName'), lambdaVariables('m').name))), ',')]",
+        "ENTRA_TENANT_ID": "[tenant().tenantId]",
+        "ENTRA_AUDIENCE": "[parameters('entraAudience')]",
+        "USER_MONTHLY_TOKENS": "[string(parameters('userMonthlyTokens'))]",
+        "USER_REQUESTS_PER_MINUTE": "[string(parameters('userRequestsPerMinute'))]",
+        "USER_TOKENS_PER_MINUTE": "[string(parameters('userTokensPerMinute'))]",
+        "TOKEN_MINTER_SERVICE_ACCOUNT": "[variables('tokenMinterServiceAccount')]",
+        "TOKEN_MINTER_CLIENT_ID": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base'))), '2023-01-31').clientId]"
+      }
+    }
+  }
+}

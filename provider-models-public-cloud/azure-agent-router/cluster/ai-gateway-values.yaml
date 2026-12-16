@@ -1,0 +1,41 @@
+# Agent Router v1.3.0 (ai-gateway-helm) values.
+extProc:
+  logFormat: json
+  extraEnvVars:
+    # Traces and metrics go to the in-cluster OpenTelemetry Collector (otel-collector.yaml), which
+    # exports to Application Insights. The external processor runs beside Envoy in envoy-gateway-system,
+    # so the collector address is fully qualified.
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.observability.svc.cluster.local:4318
+    - name: OTEL_EXPORTER_OTLP_PROTOCOL
+      value: http/protobuf
+    - name: OTEL_SERVICE_NAME
+      value: agent-router
+    # OpenTelemetry GenAI conventions (internal/tracing/semconv.go in v1.3.0): message content is opt-in
+    # (OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT) and stays off.
+    - name: AI_GATEWAY_TRACING_SEMCONV
+      value: gen_ai
+    # The OpenInference switches apply only to the OpenInference conventions (the default). They are set
+    # so that dropping the line above can't start recording prompts, completions or embeddings. The
+    # collector deletes content attributes under either convention as well.
+    - name: OPENINFERENCE_HIDE_INPUTS
+      value: "true"
+    - name: OPENINFERENCE_HIDE_OUTPUTS
+      value: "true"
+    - name: OPENINFERENCE_HIDE_EMBEDDINGS_TEXT
+      value: "true"
+    - name: OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS
+      value: "true"
+    - name: OPENINFERENCE_HIDE_PROMPTS
+      value: "true"
+    - name: OPENINFERENCE_HIDE_CHOICES
+      value: "true"
+    - name: OPENINFERENCE_HIDE_LLM_INVOCATION_PARAMETERS
+      value: "true"
+controller:
+  logFormat: json
+  # Only the caller's Entra object ID, which the JWT filter sets after removing any client value, goes
+  # into spans and access logs. The default also copies the client-controlled agent-session-id header;
+  # it is left out.
+  spanRequestHeaderAttributes: "x-user-oid:enduser.id"
+  logRequestHeaderAttributes: "x-user-oid:enduser.id"

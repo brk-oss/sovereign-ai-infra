@@ -1,0 +1,188 @@
+# Who may call, and how much. install.sh applies this file before the AIGatewayRoute, so the route never
+# exists without these policies. It replaces __NAMESPACE__, __TENANT_ID__, __AUDIENCE__,
+# __USER_MONTHLY_TOKENS__, __USER_REQUESTS_PER_MINUTE__ and __USER_TOKENS_PER_MINUTE__.
+#
+# Strip any client-supplied identity header before anything else runs (routing, tracing, JWT). The JWT
+# filter then writes x-user-oid from the validated token.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: strip-identity-headers
+  namespace: __NAMESPACE__
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agent-router
+  headers:
+    earlyRequestHeaders:
+      remove:
+        - x-user-oid
+---
+# Microsoft Entra sign-in on the HTTPS listener. The Azure CLI gets v1 tokens for an app registration,
+# so the issuer is sts.windows.net and the audience is the Application ID URI. Missing or invalid token:
+# 401; token for another audience: 403 (Envoy's JWT filter); valid token that no rule allows: 403.
+#
+# Allowed: tokens from this tenant that either carry the delegated scope user_impersonation (people,
+# through a client such as the Azure CLI) or at least one app role (workloads granted a role on the app
+# registration). App-only tokens from apps with no role assignment carry neither and are refused. With
+# "Assignment required" on the enterprise application, Entra issues no token to unassigned users either.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: entra-jwt
+  namespace: __NAMESPACE__
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agent-router
+      sectionName: https
+  jwt:
+    providers:
+      - name: entra
+        issuer: https://sts.windows.net/__TENANT_ID__/
+        audiences:
+          - __AUDIENCE__
+        remoteJWKS:
+          uri: https://login.microsoftonline.com/__TENANT_ID__/discovery/keys
+        claimToHeaders:
+          - header: x-user-oid
+            claim: oid
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: people-with-api-scope
+        action: Allow
+        principal:
+          jwt:
+            provider: entra
+            claims:
+              - name: tid
+                values:
+                  - __TENANT_ID__
+            scopes:
+              - user_impersonation
+      - name: workloads-with-app-role
+        action: Allow
+        principal:
+          jwt:
+            provider: entra
+            claims:
+              - name: tid
+                values:
+                  - __TENANT_ID__
+        # The validated token's payload, as written by the JWT filter for provider "entra".
+        cel: "has(metadata.filter_metadata['envoy.filters.http.jwt_authn'].entra.roles) && size(metadata.filter_metadata['envoy.filters.http.jwt_authn'].entra.roles) > 0"
+---
+# Per-caller limits, keyed on the caller's Entra object ID and shared across every route rule (model):
+# without shared: true Envoy Gateway keeps one bucket per rule, so each caller would get each limit once
+# per model. Token costs are charged after each response (request cost 0), so a request is admitted while
+# the caller is at or under the limit and the request that crosses it completes.
+#
+# Keep the monthly rule first: a rule's position is part of its Redis key, and reordering resets counters.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: per-user-monthly-tokens
+  namespace: __NAMESPACE__
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agent-router
+      sectionName: https
+  rateLimit:
+    type: Global
+    global:
+      rules:
+        # Tokens per calendar month (UTC; USE_CALENDAR_MONTH_RATE_LIMIT in envoy-gateway-values.yaml).
+        - clientSelectors:
+            - headers:
+                - name: x-user-oid
+                  type: Distinct
+          limit:
+            requests: __USER_MONTHLY_TOKENS__
+            unit: Month
+          shared: true
+          cost:
+            request:
+              from: Number
+              number: 0
+            response:
+              from: Metadata
+              metadata:
+                namespace: io.envoy.ai_gateway
+                key: llm_total_token
+        # Requests per minute.
+        - clientSelectors:
+            - headers:
+                - name: x-user-oid
+                  type: Distinct
+          limit:
+            requests: __USER_REQUESTS_PER_MINUTE__
+            unit: Minute
+          shared: true
+        # Tokens per minute, so one caller can't use up a deployment's quota for everyone.
+        - clientSelectors:
+            - headers:
+                - name: x-user-oid
+                  type: Distinct
+          limit:
+            requests: __USER_TOKENS_PER_MINUTE__
+            unit: Minute
+          shared: true
+          cost:
+            request:
+              from: Number
+              number: 0
+            response:
+              from: Metadata
+              metadata:
+                namespace: io.envoy.ai_gateway
+                key: llm_total_token
+---
+# Refuse Responses API requests with "background": true. Foundry runs them after the HTTP response ends,
+# so the gateway never sees their token usage and the limits above can't count them. Also refuses
+# /v1/responses bodies that spell letters as \u00XX escapes, which could otherwise hide the key.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: block-background-responses
+  namespace: __NAMESPACE__
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agent-router
+      sectionName: https
+  lua:
+    - type: Inline
+      inline: |
+        local function reject(handle, message)
+          handle:respond({[":status"] = "400", ["content-type"] = "application/json"},
+            '{"error":{"type":"invalid_request_error","code":"background_not_allowed","message":"' .. message .. '"}}')
+        end
+
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          if headers:get(":method") ~= "POST" then return end
+          local path = headers:get(":path") or ""
+          if string.sub(path, 1, 13) ~= "/v1/responses" then return end
+          local body = handle:body()
+          if body == nil then return end
+          local s = body:getBytes(0, body:length())
+          if string.find(s, "\\u00[4-7]%x") then
+            return reject(handle, "letters escaped as \\\\u00XX are not accepted on /v1/responses")
+          end
+          local i = 1
+          while true do
+            local _, e = string.find(s, '"background"%s*:%s*', i)
+            if not e then return end
+            local v = string.sub(s, e + 1, e + 5)
+            if v ~= "false" and string.sub(v, 1, 4) ~= "null" then
+              return reject(handle, "background responses are not allowed: the gateway cannot count their tokens")
+            end
+            i = e + 1
+          end
+        end

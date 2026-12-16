@@ -1,0 +1,61 @@
+# OpenTelemetry Collector: receives Agent Router traces and metrics (OTLP/HTTP, from the external
+# processor) and Envoy access logs (OTLP/gRPC), and exports them to Application Insights. Add exporters
+# here (Langfuse, Datadog, Grafana, any OTLP endpoint) to send the same data elsewhere.
+#
+# Prompts, completions and embeddings stay out. The external processor records no message content
+# (GenAI conventions with content capture off, and every OPENINFERENCE_HIDE_* switch on). As a second
+# line, transform/redact-content deletes content attributes under either convention from spans, span
+# events and log records, and blanks the body of gen_ai.* events.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+processors:
+  transform/redact-content:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - delete_matching_keys(span.attributes, "^(gen_ai\\.(input|output)\\.messages|gen_ai\\.system_instructions|gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|llm\\.(input_messages|output_messages|prompts|choices|invocation_parameters)(\\..*)?|(input|output)\\.value|embedding\\.(embeddings|text|invocation_parameters)(\\..*)?|retrieval\\.documents(\\..*)?|reranker\\.(input_documents|output_documents|query)(\\..*)?)$")
+      - context: spanevent
+        statements:
+          - delete_matching_keys(spanevent.attributes, "^(gen_ai\\.(input|output)\\.messages|gen_ai\\.system_instructions|gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|llm\\.(input_messages|output_messages|prompts|choices|invocation_parameters)(\\..*)?|(input|output)\\.value|embedding\\.(embeddings|text|invocation_parameters)(\\..*)?|retrieval\\.documents(\\..*)?|reranker\\.(input_documents|output_documents|query)(\\..*)?)$")
+    log_statements:
+      - context: log
+        statements:
+          - delete_matching_keys(log.attributes, "^(gen_ai\\.(input|output)\\.messages|gen_ai\\.system_instructions|gen_ai\\.(prompt|completion)(\\..*)?|gen_ai\\.tool\\.call\\.(arguments|result)|llm\\.(input_messages|output_messages|prompts|choices|invocation_parameters)(\\..*)?|(input|output)\\.value|embedding\\.(embeddings|text|invocation_parameters)(\\..*)?|retrieval\\.documents(\\..*)?|reranker\\.(input_documents|output_documents|query)(\\..*)?)$")
+          # GenAI events (gen_ai.user.message, gen_ai.choice, ...) carry content in the body.
+          - set(log.body, "[redacted]") where log.event_name != nil and IsMatch(log.event_name, "^gen_ai\\.")
+          - set(log.body, "[redacted]") where log.attributes["event.name"] != nil and IsMatch(log.attributes["event.name"], "^gen_ai\\.")
+  # Envoy's access log records carry every field as an attribute and an empty body; Application
+  # Insights drops log records without a message, so give each one a short summary as its body.
+  transform/access-log-body:
+    log_statements:
+      - context: log
+        statements:
+          - set(log.body, Concat(["access", log.attributes["method"], log.attributes["path"], log.attributes["status"]], " ")) where log.body == nil and log.attributes["status"] != nil
+exporters:
+  # Batches and retries itself (exporter-level batching), so no batch processor.
+  azure_monitor:
+    connection_string: ${env:APPLICATIONINSIGHTS_CONNECTION_STRING}
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [transform/redact-content]
+      exporters: [azure_monitor]
+    metrics:
+      receivers: [otlp]
+      processors: []
+      exporters: [azure_monitor]
+    logs:
+      receivers: [otlp]
+      processors: [transform/redact-content, transform/access-log-body]
+      exporters: [azure_monitor]
