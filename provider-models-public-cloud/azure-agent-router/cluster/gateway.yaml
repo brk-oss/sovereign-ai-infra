@@ -1,0 +1,148 @@
+# The public gateway: Envoy on the template's public IP, HTTPS with a Let's Encrypt certificate that
+# cert-manager gets and renews over HTTP-01 on the port 80 listener. install.sh replaces __NAMESPACE__,
+# __GATEWAY_HOST__, __PIP_NAME__ and __PIP_RESOURCE_GROUP__.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: agent-router
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: agent-router
+  namespace: __NAMESPACE__
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+        pod:
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: ScheduleAnyway
+              labelSelector:
+                matchLabels:
+                  gateway.envoyproxy.io/owning-gateway-name: agent-router
+      envoyService:
+        type: LoadBalancer
+        externalTrafficPolicy: Cluster
+        annotations:
+          # Bind the load balancer to the template's public IP (and its DNS label).
+          service.beta.kubernetes.io/azure-pip-name: __PIP_NAME__
+          service.beta.kubernetes.io/azure-load-balancer-resource-group: __PIP_RESOURCE_GROUP__
+  telemetry:
+    accessLog:
+      settings:
+        - format:
+            type: JSON
+            json:
+              start_time: "%START_TIME%"
+              request_id: "%REQ(X-REQUEST-ID)%"
+              method: "%REQ(:METHOD)%"
+              path: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"
+              status: "%RESPONSE_CODE%"
+              response_flags: "%RESPONSE_FLAGS%"
+              duration_ms: "%DURATION%"
+              first_byte_ms: "%RESPONSE_DURATION%"
+              user_oid: "%REQ(X-USER-OID)%"
+              model: "%REQ(X-AI-EG-MODEL)%"
+              input_tokens: "%DYNAMIC_METADATA(io.envoy.ai_gateway:llm_input_token)%"
+              output_tokens: "%DYNAMIC_METADATA(io.envoy.ai_gateway:llm_output_token)%"
+              total_tokens: "%DYNAMIC_METADATA(io.envoy.ai_gateway:llm_total_token)%"
+              upstream_host: "%UPSTREAM_HOST%"
+          sinks:
+            - type: File
+              file:
+                path: /dev/stdout
+            - type: OpenTelemetry
+              openTelemetry:
+                host: otel-collector.observability.svc.cluster.local
+                port: 4317
+                resources:
+                  service.name: agent-router-envoy
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: agent-router
+  namespace: __NAMESPACE__
+spec:
+  gatewayClassName: agent-router
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: agent-router
+  listeners:
+    # Port 80 serves only the ACME challenge and a redirect to HTTPS.
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: __GATEWAY_HOST__
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: __GATEWAY_HOST__
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: redirect-to-https
+  namespace: __NAMESPACE__
+spec:
+  parentRefs:
+    - name: agent-router
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: letsencrypt
+  namespace: __NAMESPACE__
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-account-key
+    solvers:
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs:
+              - name: agent-router
+                namespace: __NAMESPACE__
+                kind: Gateway
+                sectionName: http
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: gateway-tls
+  namespace: __NAMESPACE__
+spec:
+  secretName: gateway-tls
+  dnsNames:
+    - __GATEWAY_HOST__
+  issuerRef:
+    kind: Issuer
+    name: letsencrypt

@@ -1,0 +1,81 @@
+# Who may call, and how much. install.sh replaces __NAMESPACE__, __TENANT_ID__, __AUDIENCE__ and
+# __USER_MONTHLY_TOKENS__.
+#
+# Microsoft Entra sign-in on the HTTPS listener. The Azure CLI gets v1 tokens for an app registration,
+# so the issuer is sts.windows.net and the audience is the Application ID URI. Requests without a valid
+# token get 401; anything not allowed below gets 403. The JWT filter writes the caller's object ID to
+# x-user-oid, replacing any value the client sent.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: entra-jwt
+  namespace: __NAMESPACE__
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agent-router
+      sectionName: https
+  jwt:
+    providers:
+      - name: entra
+        issuer: https://sts.windows.net/__TENANT_ID__/
+        audiences:
+          - __AUDIENCE__
+        remoteJWKS:
+          uri: https://login.microsoftonline.com/__TENANT_ID__/discovery/keys
+        claimToHeaders:
+          - header: x-user-oid
+            claim: oid
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: this-tenant
+        action: Allow
+        principal:
+          jwt:
+            provider: entra
+            claims:
+              - name: tid
+                values:
+                  - __TENANT_ID__
+---
+# Monthly token limit per caller. Each response's total tokens (input plus output, counted by Agent
+# Router) are charged to the caller's object ID; a request is admitted while the caller is under the
+# limit (request cost 0), so the call that crosses the limit completes and the next one gets 429.
+# The window is the rate limit service's MONTH unit, set to the calendar month in UTC
+# (USE_CALENDAR_MONTH_RATE_LIMIT in envoy-gateway-values.yaml); it is not the Azure billing period.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: per-user-monthly-tokens
+  namespace: __NAMESPACE__
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agent-router
+      sectionName: https
+  rateLimit:
+    type: Global
+    global:
+      rules:
+        - clientSelectors:
+            - headers:
+                - name: x-user-oid
+                  type: Distinct
+          limit:
+            requests: __USER_MONTHLY_TOKENS__
+            unit: Month
+          # One bucket per caller across every route rule (model). Without it Envoy Gateway keeps a
+          # separate bucket per rule, so each caller would get the limit once per model.
+          shared: true
+          cost:
+            request:
+              from: Number
+              number: 0
+            response:
+              from: Metadata
+              metadata:
+                namespace: io.envoy.ai_gateway
+                key: llm_total_token

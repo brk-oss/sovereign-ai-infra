@@ -1,0 +1,27 @@
+# Agent Router v1.3.0 (ai-gateway-helm) values.
+extProc:
+  logFormat: json
+  extraEnvVars:
+    # Traces and metrics go to the in-cluster OpenTelemetry Collector (otel-collector.yaml), which
+    # exports to Application Insights. The external processor runs beside Envoy in envoy-gateway-system,
+    # so the collector address is fully qualified.
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
+      value: http://otel-collector.observability.svc.cluster.local:4318
+    - name: OTEL_EXPORTER_OTLP_PROTOCOL
+      value: http/protobuf
+    - name: OTEL_SERVICE_NAME
+      value: agent-router
+    # OpenTelemetry GenAI conventions: message content is opt-in and stays off.
+    - name: AI_GATEWAY_TRACING_SEMCONV
+      value: gen_ai
+    # Only apply to the OpenInference conventions; kept so switching conventions can't start
+    # recording prompts and completions.
+    - name: OPENINFERENCE_HIDE_INPUTS
+      value: "true"
+    - name: OPENINFERENCE_HIDE_OUTPUTS
+      value: "true"
+controller:
+  logFormat: json
+  # The caller's Entra object ID (set by the JWT filter) on spans and access logs.
+  spanRequestHeaderAttributes: "agent-session-id:session.id,x-user-oid:enduser.id"
+  logRequestHeaderAttributes: "agent-session-id:session.id,x-user-oid:enduser.id"
