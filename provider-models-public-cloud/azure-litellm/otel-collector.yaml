@@ -1,0 +1,31 @@
+# OpenTelemetry Collector: receives LiteLLM traces over OTLP/HTTP and exports them to Application
+# Insights. Add exporters here (Langfuse, Datadog, Grafana, any OTLP endpoint) to send the same
+# traces elsewhere; keep prompts out unless policy allows (LiteLLM turns off message logging).
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+processors:
+  batch: {}
+exporters:
+  azuremonitor:
+    connection_string: ${env:APPLICATIONINSIGHTS_CONNECTION_STRING}
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [azuremonitor]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [azuremonitor]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [azuremonitor]

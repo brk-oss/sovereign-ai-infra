@@ -1,0 +1,195 @@
+<policies>
+  <!--
+    API Management in front of LiteLLM (open source edition).
+    1. Only model routes pass; LiteLLM's admin API and UI stay private.
+    2. Every call needs a Microsoft Entra token from this tenant (Authorization: Bearer, or x-api-key).
+    3. Each caller gets a LiteLLM virtual key derived from their Entra object ID. API Management creates it
+       on the caller's first call (user_id = object ID, in team __TEAM_ID__, with a monthly budget), so
+       LiteLLM tracks spend and enforces budgets per user and per team without its enterprise JWT auth.
+    4. Client-supplied credentials, endpoints and identity headers are removed before LiteLLM sees them.
+    5. A monthly token quota per caller backs up LiteLLM's budgets.
+    Placeholders (__NAME__) are replaced by main.bicep.
+  -->
+  <inbound>
+    <base />
+    <choose>
+      <when condition="@(!System.Text.RegularExpressions.Regex.IsMatch(context.Request.OriginalUrl.Path, "^/__API_PATH__/(v1/)?(chat/completions|completions|responses|embeddings|messages|models)(/.*)?$"))">
+        <return-response>
+          <set-status code="404" reason="Not Found" />
+        </return-response>
+      </when>
+    </choose>
+    <set-variable name="bearer" value="@{
+      var auth = context.Request.Headers.GetValueOrDefault("Authorization", "");
+      if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) { return auth.Substring(7).Trim(); }
+      return context.Request.Headers.GetValueOrDefault("x-api-key", "").Trim();
+    }" />
+    <validate-azure-ad-token tenant-id="__TENANT_ID__" token-value="@((string)context.Variables["bearer"])" failed-validation-httpcode="401" failed-validation-error-message="Send a Microsoft Entra token for __AUDIENCE__ in the Authorization header." output-token-variable-name="jwt">
+      <audiences>
+        <audience>__AUDIENCE__</audience>
+      </audiences>
+    </validate-azure-ad-token>
+    <set-variable name="oid" value="@(((Jwt)context.Variables["jwt"]).Claims.GetValueOrDefault("oid", ""))" />
+    <set-variable name="caller" value="@{
+      var claims = ((Jwt)context.Variables["jwt"]).Claims;
+      return claims.GetValueOrDefault("preferred_username", claims.GetValueOrDefault("upn", claims.GetValueOrDefault("appid", "")));
+    }" />
+    <choose>
+      <when condition="@(string.IsNullOrEmpty((string)context.Variables["oid"]))">
+        <return-response>
+          <set-status code="401" reason="Unauthorized" />
+          <set-body>The token has no object ID (oid) claim.</set-body>
+        </return-response>
+      </when>
+    </choose>
+    <set-variable name="userKey" value="@{
+      var hmac = new System.Security.Cryptography.HMACSHA256(System.Text.Encoding.UTF8.GetBytes("{{litellm-user-key-secret}}"));
+      var hash = hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes((string)context.Variables["oid"]));
+      return "sk-" + BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+    }" />
+    <!-- Create the caller's LiteLLM key on first use; remember for an hour that it exists. -->
+    <cache-lookup-value key="@("litellm-key-" + (string)context.Variables["oid"])" variable-name="keyReady" />
+    <choose>
+      <when condition="@(!context.Variables.ContainsKey("keyReady"))">
+        <send-request mode="new" response-variable-name="keyInfo" timeout="20" ignore-error="true">
+          <set-url>@("__LITELLM_URL__/key/info?key=" + (string)context.Variables["userKey"])</set-url>
+          <set-method>GET</set-method>
+          <set-header name="Authorization" exists-action="override">
+            <value>Bearer {{litellm-master-key}}</value>
+          </set-header>
+        </send-request>
+        <choose>
+          <when condition="@(context.Variables["keyInfo"] == null || ((IResponse)context.Variables["keyInfo"]).StatusCode != 200)">
+            <!-- The team may already exist; that error is expected and ignored. -->
+            <send-request mode="new" response-variable-name="teamNew" timeout="20" ignore-error="true">
+              <set-url>__LITELLM_URL__/team/new</set-url>
+              <set-method>POST</set-method>
+              <set-header name="Authorization" exists-action="override">
+                <value>Bearer {{litellm-master-key}}</value>
+              </set-header>
+              <set-header name="Content-Type" exists-action="override">
+                <value>application/json</value>
+              </set-header>
+              <set-body>@(new JObject(
+                new JProperty("team_id", "__TEAM_ID__"),
+                new JProperty("team_alias", "__TEAM_ID__"),
+                new JProperty("max_budget", __TEAM_MAX_BUDGET__),
+                new JProperty("budget_duration", "__BUDGET_DURATION__")).ToString())</set-body>
+            </send-request>
+            <send-request mode="new" response-variable-name="keyNew" timeout="20" ignore-error="true">
+              <set-url>__LITELLM_URL__/key/generate</set-url>
+              <set-method>POST</set-method>
+              <set-header name="Authorization" exists-action="override">
+                <value>Bearer {{litellm-master-key}}</value>
+              </set-header>
+              <set-header name="Content-Type" exists-action="override">
+                <value>application/json</value>
+              </set-header>
+              <set-body>@(new JObject(
+                new JProperty("key", (string)context.Variables["userKey"]),
+                new JProperty("user_id", (string)context.Variables["oid"]),
+                new JProperty("team_id", "__TEAM_ID__"),
+                new JProperty("key_alias", (string)context.Variables["caller"]),
+                new JProperty("max_budget", __USER_MAX_BUDGET__),
+                new JProperty("budget_duration", "__BUDGET_DURATION__"),
+                new JProperty("allowed_routes", new JArray("llm_api_routes")),
+                new JProperty("metadata", new JObject(
+                  new JProperty("entra_oid", (string)context.Variables["oid"]),
+                  new JProperty("entra_name", (string)context.Variables["caller"]),
+                  new JProperty("created_by", "api-management")))).ToString())</set-body>
+            </send-request>
+            <choose>
+              <when condition="@(context.Variables["keyNew"] != null && ((IResponse)context.Variables["keyNew"]).StatusCode == 200)">
+                <cache-store-value key="@("litellm-key-" + (string)context.Variables["oid"])" value="ready" duration="3600" />
+              </when>
+              <otherwise>
+                <return-response>
+                  <set-status code="503" reason="Service Unavailable" />
+                  <set-body>Could not create your gateway key. Try again in a minute.</set-body>
+                </return-response>
+              </otherwise>
+            </choose>
+          </when>
+          <otherwise>
+            <cache-store-value key="@("litellm-key-" + (string)context.Variables["oid"])" value="ready" duration="3600" />
+          </otherwise>
+        </choose>
+      </when>
+    </choose>
+    <!-- LiteLLM sees only the caller's own key; client identity and credential headers are dropped. -->
+    <set-header name="Authorization" exists-action="override">
+      <value>@("Bearer " + (string)context.Variables["userKey"])</value>
+    </set-header>
+    <set-header name="x-api-key" exists-action="delete" />
+    <set-header name="api-key" exists-action="delete" />
+    <set-header name="x-litellm-api-key" exists-action="delete" />
+    <set-header name="x-goog-api-key" exists-action="delete" />
+    <set-header name="x-litellm-customer-id" exists-action="delete" />
+    <set-header name="x-litellm-end-user-id" exists-action="delete" />
+    <!-- Remove request fields that could redirect calls or carry credentials (LiteLLM advisories GHSA-2rwg-2wh4-7c4f, GHSA-m8fp-3f3g-j5p7). -->
+    <choose>
+      <when condition="@(context.Request.Method == "POST" && context.Request.Headers.GetValueOrDefault("Content-Type", "").Contains("application/json"))">
+        <set-body>@{
+          var raw = context.Request.Body.As<string>(preserveContent: true);
+          if (string.IsNullOrWhiteSpace(raw)) { return raw ?? ""; }
+          JObject body;
+          try {
+            body = JToken.Parse(raw) as JObject;
+            if (body == null) { return raw; }
+          } catch {
+            return raw;
+          }
+          var blocked = new [] { "api_base", "base_url", "api_key", "api_version", "tenant_id", "client_id", "client_secret", "azure_username", "azure_password", "azure_scope", "azure_ad_token", "user_config" };
+          var pending = new System.Collections.Generic.List<JToken> { body };
+          while (pending.Count > 0) {
+            var current = pending[pending.Count - 1];
+            pending.RemoveAt(pending.Count - 1);
+            var obj = current as JObject;
+            if (obj != null) {
+              var toRemove = new System.Collections.Generic.List<string>();
+              foreach (var prop in obj.Properties()) {
+                var isBlocked = false;
+                foreach (var name in blocked) {
+                  if (string.Equals(prop.Name, name, System.StringComparison.OrdinalIgnoreCase)) {
+                    isBlocked = true;
+                    break;
+                  }
+                }
+                if (isBlocked) {
+                  toRemove.Add(prop.Name);
+                } else if (prop.Value != null) {
+                  pending.Add(prop.Value);
+                }
+              }
+              foreach (var name in toRemove) {
+                obj.Remove(name);
+              }
+            } else {
+              var arr = current as JArray;
+              if (arr != null) {
+                foreach (var item in arr) {
+                  if (item != null) { pending.Add(item); }
+                }
+              }
+            }
+          }
+          return body.ToString(Newtonsoft.Json.Formatting.None);
+        }</set-body>
+      </when>
+    </choose>
+    <llm-token-limit counter-key="@((string)context.Variables["oid"])" token-quota="__USER_TOKEN_QUOTA__" token-quota-period="Monthly" estimate-prompt-tokens="false" remaining-quota-tokens-header-name="x-quota-remaining-tokens" />
+    <llm-emit-token-metric namespace="litellm-gateway">
+      <dimension name="User" value="@((string)context.Variables["oid"])" />
+      <dimension name="API ID" />
+    </llm-emit-token-metric>
+  </inbound>
+  <backend>
+    <forward-request timeout="600" buffer-response="false" />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>
