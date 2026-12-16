@@ -1,0 +1,84 @@
+# Redis for Envoy Gateway's rate limit service: holds every caller's monthly token counter.
+#
+# PROOF OF CONCEPT ONLY. Based on Agent Router's examples/token_ratelimit/redis.yaml (v1.3.0), which
+# upstream describes as a simple example. One replica, no password, no TLS, reachable by any pod in the
+# cluster. Changed from upstream: a StatefulSet with append-only persistence on a 4 GiB disk, so node
+# upgrades and pod restarts don't reset everyone's monthly counter. For production, use Azure Managed
+# Redis on a private endpoint with authentication and TLS.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: redis-system
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: redis-system
+  labels:
+    app: redis
+spec:
+  ports:
+    - name: redis
+      port: 6379
+  selector:
+    app: redis
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+  namespace: redis-system
+spec:
+  serviceName: redis
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: docker.io/library/redis:8.2.4-alpine3.22
+          imagePullPolicy: IfNotPresent
+          args: ["--appendonly", "yes", "--appendfsync", "everysec", "--save", ""]
+          ports:
+            - name: redis
+              containerPort: 6379
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: managed-csi
+        resources:
+          requests:
+            storage: 4Gi

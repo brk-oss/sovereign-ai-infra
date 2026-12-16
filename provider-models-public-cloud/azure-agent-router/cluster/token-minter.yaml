@@ -1,0 +1,97 @@
+# Keyless Foundry credential (workaround). Agent Router v1.3.0 has no managed or workload identity for
+# Azure backends (agent-router issue #2375), so this CronJob mints an Entra token for Foundry every 30
+# minutes under a workload identity and writes it to Secret foundry-token, which the
+# BackendSecurityPolicy (type APIKey) sends as "Authorization: Bearer". Tokens for a user-assigned
+# identity are valid for about 24 hours (measured), so failed runs have a day to recover.
+#
+# install.sh replaces __NAMESPACE__, __SERVICE_ACCOUNT__ and __CLIENT_ID__ and creates the Secret and the
+# ConfigMap token-minter (from token_minter.py) before applying this file.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: __SERVICE_ACCOUNT__
+  namespace: __NAMESPACE__
+  annotations:
+    azure.workload.identity/client-id: __CLIENT_ID__
+---
+# The minter can read and patch this one Secret, nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: foundry-token-writer
+  namespace: __NAMESPACE__
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["foundry-token"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: foundry-token-writer
+  namespace: __NAMESPACE__
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: foundry-token-writer
+subjects:
+  - kind: ServiceAccount
+    name: __SERVICE_ACCOUNT__
+    namespace: __NAMESPACE__
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: foundry-token-minter
+  namespace: __NAMESPACE__
+spec:
+  schedule: "*/30 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 4
+      activeDeadlineSeconds: 300
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: foundry-token-minter
+            azure.workload.identity/use: "true"
+        spec:
+          serviceAccountName: __SERVICE_ACCOUNT__
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: minter
+              image: docker.io/library/python:3.13-alpine@sha256:3937bd7695668541723d8a034107e9a54b3b709dea5d2b6921a5bff06949171b
+              command: ["python", "-I", "/app/token_minter.py"]
+              env:
+                - name: TOKEN_SECRET_NAME
+                  value: foundry-token
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: app
+                  mountPath: /app
+                  readOnly: true
+          volumes:
+            - name: app
+              configMap:
+                name: token-minter

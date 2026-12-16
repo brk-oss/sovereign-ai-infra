@@ -1,0 +1,49 @@
+# OpenTelemetry Collector: receives Agent Router traces and metrics (OTLP/HTTP, from the external
+# processor) and Envoy access logs (OTLP/gRPC), and exports them to Application Insights. Add exporters
+# here (Langfuse, Datadog, Grafana, any OTLP endpoint) to send the same data elsewhere.
+#
+# Prompts and completions stay out: the external processor runs with the OpenTelemetry GenAI conventions,
+# which leave message content out unless OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT is set, and
+# with OPENINFERENCE_HIDE_INPUTS/OUTPUTS. The redact-content processor below deletes any message
+# attribute that still arrives, under either convention.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+processors:
+  attributes/redact-content:
+    actions:
+      - action: delete
+        pattern: ^(gen_ai\.(input|output)\.messages|gen_ai\.system_instructions|gen_ai\.prompt.*|gen_ai\.completion.*|llm\.(input|output)_messages.*|input\.value|output\.value)$
+  # Envoy's access log records carry every field as an attribute and an empty body; Application
+  # Insights drops log records without a message, so give each one a short summary as its body.
+  transform/access-log-body:
+    log_statements:
+      - context: log
+        statements:
+          - set(log.body, Concat(["access", log.attributes["method"], log.attributes["path"], log.attributes["status"]], " ")) where log.body == nil and log.attributes["status"] != nil
+exporters:
+  # Batches and retries itself (exporter-level batching), so no batch processor.
+  azure_monitor:
+    connection_string: ${env:APPLICATIONINSIGHTS_CONNECTION_STRING}
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [attributes/redact-content]
+      exporters: [azure_monitor]
+    metrics:
+      receivers: [otlp]
+      processors: []
+      exporters: [azure_monitor]
+    logs:
+      receivers: [otlp]
+      processors: [attributes/redact-content, transform/access-log-body]
+      exporters: [azure_monitor]

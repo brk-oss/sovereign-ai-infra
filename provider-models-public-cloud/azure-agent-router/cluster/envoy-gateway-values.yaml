@@ -1,0 +1,67 @@
+# Envoy Gateway v1.10.1 Helm values for Agent Router v1.3.0.
+#
+# Combines Agent Router's base values (manifests/envoy-gateway-values.yaml at v1.3.0) with its
+# token-ratelimit addon (examples/token_ratelimit/envoy-gateway-values-addon.yaml), Apache-2.0,
+# https://github.com/theagentrouter/agent-router. Changes from upstream are marked "Changed".
+config:
+  envoyGateway:
+    gateway:
+      controllerName: gateway.envoyproxy.io/gatewayclass-controller
+    logging:
+      level:
+        default: info
+    provider:
+      type: Kubernetes
+      kubernetes:
+        rateLimitDeployment:
+          patch:
+            type: StrategicMerge
+            value:
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - imagePullPolicy: IfNotPresent
+                        name: envoy-ratelimit
+                        # Changed: the addon pins 60d8e81b, which has no MONTH unit. Agent Router v1.3.0
+                        # release notes name 63c7e9cc (its CI image) for WEEK, MONTH and YEAR windows.
+                        image: docker.io/envoyproxy/ratelimit:63c7e9cc
+                        env:
+                          # Changed: count MONTH limits per calendar month (UTC). Without it the
+                          # window is a fixed 30 days aligned to the Unix epoch.
+                          - name: USE_CALENDAR_MONTH_RATE_LIMIT
+                            value: "true"
+    extensionApis:
+      enableEnvoyPatchPolicy: true
+      # Required: Backend API for AI service backends.
+      enableBackend: true
+    # Required: Agent Router fine-tunes the xDS that Envoy Gateway generates.
+    extensionManager:
+      hooks:
+        xdsTranslator:
+          translation:
+            listener:
+              includeAll: true
+            route:
+              includeAll: true
+            cluster:
+              includeAll: true
+            secret:
+              includeAll: true
+          post:
+            - Translation
+            - Cluster
+            - Route
+      service:
+        fqdn:
+          hostname: ai-gateway-controller.envoy-ai-gateway-system.svc.cluster.local
+          port: 1063
+    rateLimit:
+      # Changed: when the rate limit service can't answer, return 500 instead of letting the request
+      # through without a limit (Envoy Gateway's default is to fail open).
+      failClosed: true
+      backend:
+        type: Redis
+        redis:
+          # Single-replica Redis from cluster/redis.yaml (proof of concept, see the README).
+          url: redis.redis-system.svc.cluster.local:6379
