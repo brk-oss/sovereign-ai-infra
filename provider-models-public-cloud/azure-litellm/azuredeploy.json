@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "7766269657900912328"
+      "templateHash": "12116133318888480932"
     }
   },
   "parameters": {
@@ -641,6 +641,28 @@
       "tags": "[variables('tags')]"
     },
     {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[format('id-apim-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-apim-{0}', variables('base'))), variables('vaultReaderRole'))]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-apim-{0}', variables('base'))), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('vaultReaderRole'))]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-apim-{0}', variables('base')))]",
+        "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]"
+      ]
+    },
+    {
       "type": "Microsoft.Authorization/roleAssignments",
       "apiVersion": "2022-04-01",
       "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
@@ -1189,7 +1211,10 @@
         "capacity": 1
       },
       "identity": {
-        "type": "SystemAssigned"
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-apim-{0}', variables('base'))))]": {}
+        }
       },
       "properties": {
         "publisherEmail": "[parameters('publisherEmail')]",
@@ -1200,22 +1225,8 @@
         }
       },
       "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-apim-{0}', variables('base')))]",
         "[resourceId('Microsoft.Network/virtualNetworks', format('vnet-{0}', variables('base')))]"
-      ]
-    },
-    {
-      "type": "Microsoft.Authorization/roleAssignments",
-      "apiVersion": "2022-04-01",
-      "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
-      "name": "[guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.ApiManagement/service', variables('apimName')), variables('vaultReaderRole'))]",
-      "properties": {
-        "principalId": "[reference(resourceId('Microsoft.ApiManagement/service', variables('apimName')), '2024-05-01', 'full').identity.principalId]",
-        "principalType": "ServicePrincipal",
-        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('vaultReaderRole'))]"
-      },
-      "dependsOn": [
-        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
-        "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]"
       ]
     },
     {
@@ -1230,12 +1241,14 @@
         "displayName": "[variables('apimSecrets')[copyIndex()]]",
         "secret": true,
         "keyVault": {
-          "secretIdentifier": "[format('{0}secrets/{1}', variables('vaultUri'), variables('apimSecrets')[copyIndex()])]"
+          "secretIdentifier": "[format('{0}secrets/{1}', variables('vaultUri'), variables('apimSecrets')[copyIndex()])]",
+          "identityClientId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-apim-{0}', variables('base'))), '2023-01-31').clientId]"
         }
       },
       "dependsOn": [
         "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
-        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.ApiManagement/service', variables('apimName')), variables('vaultReaderRole')))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-apim-{0}', variables('base')))]",
+        "[extensionResourceId(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-apim-{0}', variables('base'))), variables('vaultReaderRole')))]",
         "secrets"
       ]
     },

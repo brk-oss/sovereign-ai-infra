@@ -407,6 +407,25 @@ resource litellmIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-
   tags: tags
 }
 
+// API Management reads Key Vault with its own user-assigned identity. Granting the role up front gives it
+// time to take effect while API Management provisions; a system-assigned identity is created with the
+// service, and its new role often hasn't propagated when the named values are written.
+resource apimIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: 'id-apim-${base}'
+  location: location
+  tags: tags
+}
+
+resource apimSecretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: vault
+  name: guid(vault.id, apimIdentity.id, vaultReaderRole)
+  properties: {
+    principalId: apimIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', vaultReaderRole)
+  }
+}
+
 resource litellmFoundryUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: modelAccount
   name: guid(modelAccount.id, litellmIdentity.id, cognitiveServicesUserRole)
@@ -982,7 +1001,10 @@ resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
     capacity: 1
   }
   identity: {
-    type: 'SystemAssigned'
+    type: 'UserAssigned'
+    userAssignedIdentities: {
+      '${apimIdentity.id}': {}
+    }
   }
   properties: {
     publisherEmail: publisherEmail
@@ -991,16 +1013,6 @@ resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
     virtualNetworkConfiguration: {
       subnetResourceId: apimSubnetId
     }
-  }
-}
-
-resource apimSecretsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: vault
-  name: guid(vault.id, apim.id, vaultReaderRole)
-  properties: {
-    principalId: apim.identity.principalId
-    principalType: 'ServicePrincipal'
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', vaultReaderRole)
   }
 }
 
@@ -1019,6 +1031,7 @@ resource namedValues 'Microsoft.ApiManagement/service/namedValues@2024-05-01' = 
     secret: true
     keyVault: {
       secretIdentifier: '${vaultUri}secrets/${s}'
+      identityClientId: apimIdentity.properties.clientId
     }
   }
   dependsOn: [

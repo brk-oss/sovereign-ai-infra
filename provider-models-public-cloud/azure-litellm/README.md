@@ -44,7 +44,44 @@ Clients that run a command for their credential get a fresh token for each sessi
 
 Clients that only accept a static key (Gemini CLI) need a token pasted at launch; it expires after about an hour.
 
-For production, register an app for this API, give it an app role, and set `entraAudience` to its Application ID URI.
+For production, set `entraAudience` to an app registration for this API: see [Microsoft Entra ID app registration](#microsoft-entra-id-app-registration).
+
+## Microsoft Entra ID app registration
+
+API Management accepts a caller only if their Entra token is from this tenant and carries the audience `entraAudience`.
+
+The default audience, `https://cognitiveservices.azure.com`, works without setup: any user, service principal or managed identity in the tenant can get a token for it. Use it only for tests. For production, use an app registration that represents this API. You can reuse an existing one, such as the app behind an approved LiteLLM sign-in.
+
+### What the app registration needs
+
+| Setting | Value | Why |
+|---|---|---|
+| Supported account types | This organization only | Tokens must come from your tenant |
+| Application ID URI (Expose an API) | `api://<client-id>` | Becomes `entraAudience` |
+| Scope (Expose an API → Add a scope) | `user_impersonation`, who can consent: admins and users | Lets clients request delegated tokens for the API. An app with no scope fails with `AADSTS65001` for every command-line client |
+| Authorized client applications | Microsoft Azure CLI, `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, for that scope | `az account get-access-token --resource api://<client-id>`, which Claude Code's `apiKeyHelper` and Codex's auth command run, works without a consent prompt |
+| Enterprise application → Properties → Assignment required | Yes (recommended) | Only assigned users and groups can get a token, so access is granted by assignment |
+| App roles (optional) | For example `llm.user` for users; a role allowing *Applications* for workloads | Grant service principals and managed identities access, and filter callers by role later |
+
+Then deploy with `entraAudience=api://<client-id>`. The Azure CLI requests v1 tokens, whose audience is the Application ID URI. If your clients request v2 tokens (`requestedAccessTokenVersion: 2`), the audience is the client ID itself, so use that instead.
+
+### Permissions needed to set this up
+
+| Task | Entra role (or ownership) |
+|---|---|
+| Create the app registration | Application Developer, or any user if the tenant allows users to register applications |
+| Expose an API, add the scope and pre-authorize the Azure CLI | Owner of the app registration, or Application Administrator / Cloud Application Administrator |
+| Require assignment; assign users and groups | Owner of the enterprise application, or Cloud Application Administrator. Assigning groups needs Microsoft Entra ID P1 or P2 |
+| Grant tenant-wide admin consent (only if you don't pre-authorize clients) | Cloud Application Administrator, Application Administrator, or Privileged Role Administrator |
+| Deploy the template | Owner, or Contributor plus User Access Administrator, on the resource group (the template creates role assignments). The app registration itself needs no Azure role |
+
+Changes to an app that another service uses, such as adding a scope or pre-authorized client, are additive. They don't affect that service's existing sign-in.
+
+### Check it
+
+```bash
+az account get-access-token --resource api://<client-id> --query accessToken -o tsv   # AADSTS65001 = scope or pre-authorization missing
+```
 
 ## Budgets and limits
 
@@ -75,6 +112,13 @@ Retail prices, East US 2, December 2026, at the minimum scale (2 LiteLLM replica
 - `postgresSku=Standard_B2s` saves about $80 a month for a pilot. `postgresHighAvailability=true` doubles the database cost.
 - API Management is 57% of the baseline. It is the price of Entra sign-in for every caller without LiteLLM's enterprise license.
 
+## Before you deploy
+
+- You need **Owner**, or **Contributor** plus **User Access Administrator**, on the resource group: the template creates role assignments.
+- Check that nobody holds a Foundry data-plane role (Foundry User, Cognitive Services User, Cognitive Services OpenAI User, Azure AI User) at the **subscription or management group** scope. Inherited roles reach this Foundry account too and let callers bypass the gateway; the template can't remove them.
+  `az role assignment list --scope /subscriptions/<id> --query "[?contains(roleDefinitionName,'Foundry') || contains(roleDefinitionName,'Cognitive Services')]"`
+- For production, prepare the app registration described above and pass `entraAudience=api://<client-id>`.
+
 ## Redeploy
 
 All generated secrets come from `secretSeed`, which the first deployment stores in Key Vault as `secret-seed`. Pass it back when you redeploy (`getSecretSeedCommand` prints it); a new seed changes the LiteLLM salt key and makes stored credentials unreadable.
@@ -95,4 +139,4 @@ LiteLLM's admin UI and API are reachable only from the virtual network (for exam
 - LiteLLM replicas run database migrations when they start. Prisma serializes them, but roll out a new LiteLLM version with one replica first.
 - Headroom 0.28.0 is the newest Headroom release published as a container image. Its compression endpoint only accepts loopback callers, which is why it runs as a sidecar.
 - Budgets are per user and per team. Map Entra groups to teams by moving keys between teams in the LiteLLM UI.
-- The template has not yet been deployed end to end; `az deployment group what-if` passes.
+- Tested end to end in East US 2 (December 2026): an Entra token for the app registration reaches Foundry through API Management and LiteLLM; tokens for other audiences, missing tokens and LiteLLM admin routes are rejected; spoofed identity headers and injected `api_base` fields are stripped.
