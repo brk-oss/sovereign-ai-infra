@@ -70,8 +70,8 @@ param budgetAlertEmail string = ''
 @description('First day of the Cost Management budget period. Defaults to the first day of the current month.')
 param budgetStartDate string = utcNow('yyyy-MM-01')
 
-@description('Web page that shows next steps for this deployment. The deployment appends its values to the URL fragment.')
-param nextStepsBaseUrl string = 'https://brk-tech-sovereign-ai.azurewebsites.net/next-steps.html'
+@description('Optional web page that shows next steps for this deployment. The deployment appends its values to the URL fragment. Empty leaves the link out.')
+param nextStepsBaseUrl string = ''
 
 var chosenModels = empty(selectedModels) ? models : filter(models, m => contains(selectedModels, m.?deploymentName ?? m.name))
 var effectiveModels = map(chosenModels, m => capacityOverride > 0 ? union(m, { capacity: capacityOverride }) : m)
@@ -516,7 +516,7 @@ var portalBase = 'https://portal.azure.com/#@${tenant().tenantId}'
 var dashboardName = 'start-${base}'
 var dashboardUrl = '${portalBase}/dashboard/arm${resourceGroup().id}/providers/Microsoft.Portal/dashboards/${dashboardName}'
 var firstModel = empty(openAiModelNames) ? 'gpt-6.1-sol' : openAiModelNames[0]
-var nextStepsUrl = '${nextStepsBaseUrl}#portal=${uriComponent(developerPortalUrl)}&gateway=${uriComponent(gatewayUrl)}&models=${uriComponent(join(openAiModelNames, ','))}&decision=${uriComponent(join(decisionModelNames, ','))}&insights=${uriComponent(insights.id)}&foundry=${uriComponent(modelAccount.id)}&apim=${uriComponent(apim.id)}&dashboard=${uriComponent(dashboardUrl)}&budget=${monthlyBudget}&tokens=${monthlyTokenQuota}&rg=${uriComponent(resourceGroup().id)}&tenant=${tenant().tenantId}'
+var nextStepsUrl = empty(nextStepsBaseUrl) ? '' : '${nextStepsBaseUrl}#portal=${uriComponent(developerPortalUrl)}&gateway=${uriComponent(gatewayUrl)}&models=${uriComponent(join(openAiModelNames, ','))}&decision=${uriComponent(join(decisionModelNames, ','))}&insights=${uriComponent(insights.id)}&foundry=${uriComponent(modelAccount.id)}&apim=${uriComponent(apim.id)}&dashboard=${uriComponent(dashboardUrl)}&budget=${monthlyBudget}&tokens=${monthlyTokenQuota}&rg=${uriComponent(resourceGroup().id)}&tenant=${tenant().tenantId}'
 var startHereMarkdown = join([
   '## Your models are ready'
   ''
@@ -534,7 +534,7 @@ var startHereMarkdown = join([
   ''
   '### Next steps'
   '1. [Open the developer portal](${developerPortalUrl}) to get a key.'
-  '2. [Open the next-steps page](${nextStepsUrl}) for copy-ready calls.'
+  empty(nextStepsUrl) ? '2. Copy a ready-to-run call from the deployment output **tryIt**.' : '2. [Open the next-steps page](${nextStepsUrl}) for copy-ready calls.'
   '3. Try a call:'
   '```'
   'TOKEN=$(az account get-access-token --resource ${entraAudience} --query accessToken -o tsv)'
