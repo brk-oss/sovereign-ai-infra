@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "1806131259511971464"
+      "templateHash": "10925933084489409298"
     }
   },
   "parameters": {
@@ -82,6 +82,22 @@
         "description": "Tokens (input plus output) each caller may use per month, enforced by Envoy Gateway's global rate limit keyed on the caller's Entra object ID."
       }
     },
+    "userRequestsPerMinute": {
+      "type": "int",
+      "defaultValue": 60,
+      "minValue": 1,
+      "metadata": {
+        "description": "Requests each caller may send per minute (all models together)."
+      }
+    },
+    "userTokensPerMinute": {
+      "type": "int",
+      "defaultValue": 10000,
+      "minValue": 1,
+      "metadata": {
+        "description": "Tokens (input plus output) each caller may use per minute (all models together), so one caller can't use up a deployment's tokens-per-minute quota for everyone. Each default deployment has 20,000 tokens per minute (capacity 20)."
+      }
+    },
     "kubernetesVersion": {
       "type": "string",
       "defaultValue": "1.36",
@@ -140,11 +156,33 @@
         "description": "Monthly budget for this resource group, in the billing currency. Alerts fire at 80% of actual spend and 100% of forecast spend."
       }
     },
-    "budgetAlertEmail": {
+    "alertEmail": {
       "type": "string",
-      "defaultValue": "",
       "metadata": {
-        "description": "Optional email address for budget alerts. Resource group owners are always notified."
+        "description": "Email address for operational alerts (gateway availability, certificate expiry, Foundry 401 and 429, rate limit service errors) and budget alerts. Resource group owners also get budget alerts."
+      }
+    },
+    "maintenanceDay": {
+      "type": "string",
+      "defaultValue": "Sunday",
+      "allowedValues": [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday"
+      ],
+      "metadata": {
+        "description": "Day of the weekly maintenance window in which AKS applies Kubernetes patch upgrades and node image updates."
+      }
+    },
+    "maintenanceStartTime": {
+      "type": "string",
+      "defaultValue": "02:00",
+      "metadata": {
+        "description": "Start of the weekly maintenance window, HH:mm in UTC. The window lasts 4 hours."
       }
     },
     "budgetStartDate": {
@@ -167,7 +205,7 @@
     "dnsLabel": "[if(empty(parameters('gatewayDnsLabel')), format('agentrouter-{0}', variables('base')), parameters('gatewayDnsLabel'))]",
     "gatewayNamespace": "agent-router",
     "tokenMinterServiceAccount": "foundry-token-minter",
-    "cognitiveServicesUserRole": "a97b65f3-24c7-4388-baec-2e87135dc908",
+    "cognitiveServicesOpenAiUserRole": "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",
     "networkContributorRole": "4d97b98b-1d4f-4787-a291-c67834d212e7",
     "aksRbacClusterAdminRole": "b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b",
     "foundryZones": [
@@ -175,7 +213,29 @@
       "privatelink.openai.azure.com",
       "privatelink.services.ai.azure.com"
     ],
-    "budgetContactEmails": "[if(empty(parameters('budgetAlertEmail')), createArray(), createArray(parameters('budgetAlertEmail')))]",
+    "maintenanceWindow": {
+      "schedule": {
+        "weekly": {
+          "intervalWeeks": 1,
+          "dayOfWeek": "[parameters('maintenanceDay')]"
+        }
+      },
+      "durationHours": 4,
+      "utcOffset": "+00:00",
+      "startTime": "[parameters('maintenanceStartTime')]"
+    },
+    "appInsightsTables": [
+      "AppTraces",
+      "AppDependencies",
+      "AppRequests",
+      "AppMetrics",
+      "AppExceptions",
+      "AppAvailabilityResults"
+    ],
+    "accessLogAlertQuery": "AppTraces\n| where AppRoleName == \"agent-router-envoy\"\n| extend status = toint(Properties.status), rflags = tostring(Properties.response_flags), upstream = tostring(Properties.upstream_host)\n// Envoy logs empty fields as \"-\". A response with an upstream host came from Foundry.\n| extend from_foundry = upstream !in (\"\", \"-\")\n| extend cause = case(\n    status == 401 and from_foundry, \"Foundry 401: minted token expired or Foundry role missing\",\n    status == 500 and rflags has \"RLSE\", \"Rate limit service error: requests fail closed\",\n    status == 429 and from_foundry, \"Foundry 429: deployment quota exhausted\",\n    \"\")\n| where isnotempty(cause)\n| project TimeGenerated, cause, status, rflags, upstream\n",
+    "budgetContactEmails": [
+      "[parameters('alertEmail')]"
+    ],
     "tokenCommand": "[format('az account get-access-token --resource {0} --query accessToken -o tsv', parameters('entraAudience'))]"
   },
   "resources": [
@@ -520,6 +580,28 @@
       ]
     },
     {
+      "type": "Microsoft.ContainerService/managedClusters/maintenanceConfigurations",
+      "apiVersion": "2026-06-01",
+      "name": "[format('{0}/{1}', variables('clusterName'), 'aksManagedAutoUpgradeSchedule')]",
+      "properties": {
+        "maintenanceWindow": "[variables('maintenanceWindow')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.ContainerService/managedClusters/maintenanceConfigurations",
+      "apiVersion": "2026-06-01",
+      "name": "[format('{0}/{1}', variables('clusterName'), 'aksManagedNodeOSUpgradeSchedule')]",
+      "properties": {
+        "maintenanceWindow": "[variables('maintenanceWindow')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ContainerService/managedClusters', variables('clusterName'))]"
+      ]
+    },
+    {
       "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
       "apiVersion": "2023-01-31",
       "name": "[format('id-foundry-minter-{0}', variables('base'))]",
@@ -546,15 +628,181 @@
       "type": "Microsoft.Authorization/roleAssignments",
       "apiVersion": "2022-04-01",
       "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
-      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base'))), variables('cognitiveServicesUserRole'))]",
+      "name": "[guid(resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base'))), variables('cognitiveServicesOpenAiUserRole'))]",
       "properties": {
         "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base'))), '2023-01-31').principalId]",
         "principalType": "ServicePrincipal",
-        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('cognitiveServicesUserRole'))]"
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('cognitiveServicesOpenAiUserRole'))]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base')))]",
         "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "appTableRetention",
+        "count": "[length(variables('appInsightsTables'))]",
+        "mode": "serial",
+        "batchSize": 1
+      },
+      "type": "Microsoft.OperationalInsights/workspaces/tables",
+      "apiVersion": "2023-09-01",
+      "name": "[format('{0}/{1}', format('log-{0}', variables('base')), variables('appInsightsTables')[copyIndex()])]",
+      "properties": {
+        "retentionInDays": 90,
+        "totalRetentionInDays": 90
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]",
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/actionGroups",
+      "apiVersion": "2023-01-01",
+      "name": "[format('ag-gateway-{0}', variables('base'))]",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "groupShortName": "agentrouter",
+        "enabled": true,
+        "emailReceivers": [
+          {
+            "name": "operator",
+            "emailAddress": "[parameters('alertEmail')]",
+            "useCommonAlertSchema": true
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Insights/webtests",
+      "apiVersion": "2022-06-15",
+      "name": "[format('webtest-gateway-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "kind": "standard",
+      "tags": "[union(variables('tags'), createObject(format('hidden-link:{0}', resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))), 'Resource'))]",
+      "properties": {
+        "SyntheticMonitorId": "[format('webtest-gateway-{0}', variables('base'))]",
+        "Name": "Gateway answers 401 without a token; certificate valid 14+ days",
+        "Enabled": true,
+        "Frequency": 900,
+        "Timeout": 30,
+        "Kind": "standard",
+        "RetryEnabled": true,
+        "Locations": [
+          {
+            "Id": "us-va-ash-azr"
+          },
+          {
+            "Id": "us-tx-sn1-azr"
+          },
+          {
+            "Id": "us-il-ch1-azr"
+          }
+        ],
+        "Request": {
+          "RequestUrl": "[format('{0}/v1/models', format('https://{0}', reference(resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base'))), '2024-05-01').dnsSettings.fqdn))]",
+          "HttpVerb": "GET",
+          "ParseDependentRequests": false
+        },
+        "ValidationRules": {
+          "ExpectedHttpStatusCode": 401,
+          "IgnoreHttpStatusCode": false,
+          "SSLCheck": true,
+          "SSLCertRemainingLifetimeCheck": 14
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', format('pip-gateway-{0}', variables('base')))]",
+        "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/metricAlerts",
+      "apiVersion": "2018-03-01",
+      "name": "[format('alert-gateway-availability-{0}', variables('base'))]",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "description": "The gateway failed its availability test (not answering 401 without a token, or TLS certificate expiring within 14 days) from at least 2 of 3 locations.",
+        "severity": 1,
+        "enabled": true,
+        "scopes": [
+          "[resourceId('Microsoft.Insights/webtests', format('webtest-gateway-{0}', variables('base')))]",
+          "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "odata.type": "Microsoft.Azure.Monitor.WebtestLocationAvailabilityCriteria",
+          "webTestId": "[resourceId('Microsoft.Insights/webtests', format('webtest-gateway-{0}', variables('base')))]",
+          "componentId": "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]",
+          "failedLocationCount": 2
+        },
+        "actions": [
+          {
+            "actionGroupId": "[resourceId('Microsoft.Insights/actionGroups', format('ag-gateway-{0}', variables('base')))]"
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/actionGroups', format('ag-gateway-{0}', variables('base')))]",
+        "[resourceId('Microsoft.Insights/webtests', format('webtest-gateway-{0}', variables('base')))]",
+        "[resourceId('Microsoft.Insights/components', format('appi-{0}', variables('base')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-12-01",
+      "name": "[format('alert-gateway-errors-{0}', variables('base'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "kind": "LogAlert",
+      "properties": {
+        "displayName": "Agent Router: Foundry 401, rate limit service errors, Foundry 429",
+        "description": "Fires on any Foundry 401 (minted token), 500 with response flag RLSE (rate limit service), or Foundry 429 in the access logs. Dimension cause says which.",
+        "severity": 2,
+        "enabled": true,
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT5M",
+        "scopes": [
+          "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+        ],
+        "criteria": {
+          "allOf": [
+            {
+              "query": "[variables('accessLogAlertQuery')]",
+              "timeAggregation": "Count",
+              "operator": "GreaterThan",
+              "threshold": 0,
+              "dimensions": [
+                {
+                  "name": "cause",
+                  "operator": "Include",
+                  "values": [
+                    "*"
+                  ]
+                }
+              ],
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[resourceId('Microsoft.Insights/actionGroups', format('ag-gateway-{0}', variables('base')))]"
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/actionGroups', format('ag-gateway-{0}', variables('base')))]",
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
       ]
     },
     {
@@ -640,6 +888,8 @@
         "ENTRA_TENANT_ID": "[tenant().tenantId]",
         "ENTRA_AUDIENCE": "[parameters('entraAudience')]",
         "USER_MONTHLY_TOKENS": "[string(parameters('userMonthlyTokens'))]",
+        "USER_REQUESTS_PER_MINUTE": "[string(parameters('userRequestsPerMinute'))]",
+        "USER_TOKENS_PER_MINUTE": "[string(parameters('userTokensPerMinute'))]",
         "TOKEN_MINTER_SERVICE_ACCOUNT": "[variables('tokenMinterServiceAccount')]",
         "TOKEN_MINTER_CLIENT_ID": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('id-foundry-minter-{0}', variables('base'))), '2023-01-31').clientId]"
       }

@@ -20,13 +20,17 @@ spec:
       envoyDeployment:
         replicas: 2
         pod:
+          # One Envoy per node: a node loss or drain leaves the other serving.
           topologySpreadConstraints:
             - maxSkew: 1
               topologyKey: kubernetes.io/hostname
-              whenUnsatisfiable: ScheduleAnyway
+              whenUnsatisfiable: DoNotSchedule
               labelSelector:
                 matchLabels:
                   gateway.envoyproxy.io/owning-gateway-name: agent-router
+      # Node drains (upgrades, autoscaler scale-in) keep at least one Envoy running.
+      envoyPDB:
+        minAvailable: 1
       envoyService:
         type: LoadBalancer
         externalTrafficPolicy: Cluster

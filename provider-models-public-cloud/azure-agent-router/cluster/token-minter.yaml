@@ -14,7 +14,7 @@ metadata:
   annotations:
     azure.workload.identity/client-id: __CLIENT_ID__
 ---
-# The minter can read and patch this one Secret, nothing else.
+# The minter can patch this one Secret (a merge patch needs no read access), nothing else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -24,7 +24,7 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: ["foundry-token"]
-    verbs: ["get", "patch"]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -11,17 +11,31 @@ extProc:
       value: http/protobuf
     - name: OTEL_SERVICE_NAME
       value: agent-router
-    # OpenTelemetry GenAI conventions: message content is opt-in and stays off.
+    # OpenTelemetry GenAI conventions (internal/tracing/semconv.go in v1.3.0): message content is opt-in
+    # (OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT) and stays off.
     - name: AI_GATEWAY_TRACING_SEMCONV
       value: gen_ai
-    # Only apply to the OpenInference conventions; kept so switching conventions can't start
-    # recording prompts and completions.
+    # The OpenInference switches apply only to the OpenInference conventions (the default). They are set
+    # so that dropping the line above can't start recording prompts, completions or embeddings. The
+    # collector deletes content attributes under either convention as well.
     - name: OPENINFERENCE_HIDE_INPUTS
       value: "true"
     - name: OPENINFERENCE_HIDE_OUTPUTS
       value: "true"
+    - name: OPENINFERENCE_HIDE_EMBEDDINGS_TEXT
+      value: "true"
+    - name: OPENINFERENCE_HIDE_EMBEDDINGS_VECTORS
+      value: "true"
+    - name: OPENINFERENCE_HIDE_PROMPTS
+      value: "true"
+    - name: OPENINFERENCE_HIDE_CHOICES
+      value: "true"
+    - name: OPENINFERENCE_HIDE_LLM_INVOCATION_PARAMETERS
+      value: "true"
 controller:
   logFormat: json
-  # The caller's Entra object ID (set by the JWT filter) on spans and access logs.
-  spanRequestHeaderAttributes: "agent-session-id:session.id,x-user-oid:enduser.id"
-  logRequestHeaderAttributes: "agent-session-id:session.id,x-user-oid:enduser.id"
+  # Only the caller's Entra object ID, which the JWT filter sets after removing any client value, goes
+  # into spans and access logs. The default also copies the client-controlled agent-session-id header;
+  # it is left out.
+  spanRequestHeaderAttributes: "x-user-oid:enduser.id"
+  logRequestHeaderAttributes: "x-user-oid:enduser.id"
