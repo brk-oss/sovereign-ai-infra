@@ -51,6 +51,7 @@ test('cost box', () => {
   const text = costBox();
   for (const s of [
     '730',
+    '$500 per month for AI Gateway',
     'per month',
     'Global deployment: inference may run in any Azure region, including outside the United States, until Data Zone US is available.',
     'To switch models, delete the resource group or the old deployment first',
@@ -69,8 +70,8 @@ test('cost per instance', () => {
     for (const cents of found) assert.equal(cents, row.hourlyCents, `${row.modelKey}/${row.optionKey} cents`);
   }
   assert.ok(text.includes("steps('model').instances"), 'cost scales with instances');
-  assert.deepEqual(uiCost(395, 3), { hourly: '11.85', monthly: 8651 });
-  assert.deepEqual(uiCost(1582, 2), { hourly: '31.64', monthly: 23098 });
+  assert.deepEqual(uiCost(395, 3), { hourly: '11.85', monthly: 9151 });
+  assert.deepEqual(uiCost(1582, 2), { hourly: '31.64', monthly: 23598 });
 });
 
 test('cost acknowledgement', () => {

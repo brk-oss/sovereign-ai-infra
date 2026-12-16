@@ -41,29 +41,34 @@ One model per deployment. The model and its hardware options come from
 Managed compute bills every hour the deployment runs, whether or not it gets calls. The
 rates are the Global per-accelerator-hour prices from the Azure retail prices API
 (Foundry Models, Managed Compute, 2026-11-04): A100 80 GB 3.95 USD, H100 80 GB 7.91 USD,
-MI300X 192 GB 7.91 USD. A month is 730 hours. For one instance:
+MI300X 192 GB 7.91 USD. A month is 730 hours.
 
-| Model | `optionKey` | Hardware | USD an hour | USD a month |
-|---|---|---|---|---|
-| gpt-oss-20b | `a100` | 1 × NVIDIA A100 80 GB, 128K context | 3.95 | 2,884 |
-| gpt-oss-20b | `h100` | 1 × NVIDIA H100 80 GB, 128K context | 7.91 | 5,775 |
-| gpt-oss-20b | `mi300x` | 1 × AMD MI300X 192 GB, 128K context | 7.91 | 5,775 |
-| Nemotron 3.5 Lightning 30B (NVFP4) | `a100` | 1 × NVIDIA A100 80 GB, 256K context | 3.95 | 2,884 |
-| Nemotron 3.5 Lightning 30B (NVFP4) | `h100` | 1 × NVIDIA H100 80 GB, 256K context | 7.91 | 5,775 |
-| Nemotron 3.5 Lightning 30B (NVFP4) | `2xa100` | 2 × NVIDIA A100 80 GB, 256K context | 7.90 | 5,767 |
-| Nemotron 3.5 Lightning 30B (NVFP4) | `2xh100` | 2 × NVIDIA H100 80 GB, 256K context | 15.82 | 11,549 |
-| Muse Glimmer 30B | `a100` | 1 × NVIDIA A100 80 GB, 64K context | 3.95 | 2,884 |
-| Muse Glimmer 30B | `h100` | 1 × NVIDIA H100 80 GB, 64K context | 7.91 | 5,775 |
-| Muse Glimmer 30B | `2xa100` | 2 × NVIDIA A100 80 GB, 128K context | 7.90 | 5,767 |
-| Muse Glimmer 30B | `2xh100` | 2 × NVIDIA H100 80 GB, 128K context | 15.82 | 11,549 |
-| Muse Glimmer 30B | `mi300x` | 1 × AMD MI300X 192 GB, 128K context | 7.91 | 5,775 |
-| Gemma 4 31B | `a100` | 1 × NVIDIA A100 80 GB, 16K context | 3.95 | 2,884 |
-| Gemma 4 31B | `h100` | 1 × NVIDIA H100 80 GB, 16K context | 7.91 | 5,775 |
-| Gemma 4 31B | `2xa100` | 2 × NVIDIA A100 80 GB, 256K context | 7.90 | 5,767 |
-| Gemma 4 31B | `2xh100` | 2 × NVIDIA H100 80 GB, 256K context | 15.82 | 11,549 |
-| Gemma 4 31B | `mi300x` | 1 × AMD MI300X 192 GB, 256K context | 7.91 | 5,775 |
+Azure AI Gateway (Standard) costs 500 USD a month per gateway (includes 10 million
+requests, plus 20 USD per additional million; free up to 10,000 requests a month per
+subscription, with paid billing starting 1 January 2027). Monitoring adds minimal cost
+compared to compute and the gateway. For one instance:
 
-More instances multiply the cost. The gateway, monitoring, and budget add minimal cost compared to the accelerators. The budget defaults to the monthly estimate plus 10%, rounded up to the next 100. Set `monthlyBudget` to change it.
+| Model | `optionKey` | Hardware | Compute USD/hr | Compute USD/mo | AI Gateway USD/mo | Total USD/mo | Default budget (USD) |
+|---|---|---|---|---|---|---|---|
+| gpt-oss-20b | `a100` | 1 × NVIDIA A100 80 GB, 128K context | 3.95 | 2,884 | 500 | 3,384 | 3,800 |
+| gpt-oss-20b | `h100` | 1 × NVIDIA H100 80 GB, 128K context | 7.91 | 5,775 | 500 | 6,275 | 7,000 |
+| gpt-oss-20b | `mi300x` | 1 × AMD MI300X 192 GB, 128K context | 7.91 | 5,775 | 500 | 6,275 | 7,000 |
+| Nemotron 3.5 Lightning 30B (NVFP4) | `a100` | 1 × NVIDIA A100 80 GB, 256K context | 3.95 | 2,884 | 500 | 3,384 | 3,800 |
+| Nemotron 3.5 Lightning 30B (NVFP4) | `h100` | 1 × NVIDIA H100 80 GB, 256K context | 7.91 | 5,775 | 500 | 6,275 | 7,000 |
+| Nemotron 3.5 Lightning 30B (NVFP4) | `2xa100` | 2 × NVIDIA A100 80 GB, 256K context | 7.90 | 5,767 | 500 | 6,267 | 6,900 |
+| Nemotron 3.5 Lightning 30B (NVFP4) | `2xh100` | 2 × NVIDIA H100 80 GB, 256K context | 15.82 | 11,549 | 500 | 12,049 | 13,300 |
+| Muse Glimmer 30B | `a100` | 1 × NVIDIA A100 80 GB, 64K context | 3.95 | 2,884 | 500 | 3,384 | 3,800 |
+| Muse Glimmer 30B | `h100` | 1 × NVIDIA H100 80 GB, 64K context | 7.91 | 5,775 | 500 | 6,275 | 7,000 |
+| Muse Glimmer 30B | `2xa100` | 2 × NVIDIA A100 80 GB, 128K context | 7.90 | 5,767 | 500 | 6,267 | 6,900 |
+| Muse Glimmer 30B | `2xh100` | 2 × NVIDIA H100 80 GB, 128K context | 15.82 | 11,549 | 500 | 12,049 | 13,300 |
+| Muse Glimmer 30B | `mi300x` | 1 × AMD MI300X 192 GB, 128K context | 7.91 | 5,775 | 500 | 6,275 | 7,000 |
+| Gemma 4 31B | `a100` | 1 × NVIDIA A100 80 GB, 16K context | 3.95 | 2,884 | 500 | 3,384 | 3,800 |
+| Gemma 4 31B | `h100` | 1 × NVIDIA H100 80 GB, 16K context | 7.91 | 5,775 | 500 | 6,275 | 7,000 |
+| Gemma 4 31B | `2xa100` | 2 × NVIDIA A100 80 GB, 256K context | 7.90 | 5,767 | 500 | 6,267 | 6,900 |
+| Gemma 4 31B | `2xh100` | 2 × NVIDIA H100 80 GB, 256K context | 15.82 | 11,549 | 500 | 12,049 | 13,300 |
+| Gemma 4 31B | `mi300x` | 1 × AMD MI300X 192 GB, 256K context | 7.91 | 5,775 | 500 | 6,275 | 7,000 |
+
+More instances multiply the compute cost; the 500 USD/month AI Gateway is per deployment. The budget defaults to `0`, which derives the monthly Cost Management budget as the estimated monthly total (compute + gateway) plus 10%, rounded up to the next 100. Set `monthlyBudget` to override it.
 
 ## Observability
 

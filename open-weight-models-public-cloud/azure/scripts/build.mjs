@@ -9,6 +9,7 @@ const dir = fileURLToPath(new URL('..', import.meta.url));
 const catalog = JSON.parse(readFileSync(`${dir}catalog.json`, 'utf8'));
 const models = Object.entries(catalog.models);
 const hours = catalog.hoursPerMonth;
+const gatewayMonthlyUsd = catalog.gatewayMonthlyUsd;
 
 const globalNotice = 'Global deployment: inference may run in any Azure region, including outside the United States, until Data Zone US is available.';
 const pinningNotice = "Model weights are pinned to a tested release. The serving template (runtime, GPUs, context) follows Microsoft's latest; verify-catalog.sh flags when it moves from the tested version.";
@@ -29,11 +30,11 @@ const choose = (selector, entries, fallback) =>
 const optionCents = choose(modelSel, models.map(([key, m]) =>
   [key, choose(optionSel(key), Object.keys(m.options).map(o => [o, cents.get(`${key}/${o}`)]), '0')]), '0');
 const hourlyCents = `mul(${optionCents}, steps('model').instances)`;
-const monthly = `div(add(mul(${hourlyCents}, ${hours}), 99), 100)`;
-// Integer formatting: 1185 -> 11.85, 23098 -> 23,098. Mirrored by uiCost in cost.mjs.
+const monthly = `add(div(add(mul(${hourlyCents}, ${hours}), 99), 100), ${gatewayMonthlyUsd})`;
+// Integer formatting: 1185 -> 11.85, 23598 -> 23,598. Mirrored by uiCost in cost.mjs.
 const hourlyText = `concat(string(div(${hourlyCents}, 100)), '.', if(less(mod(${hourlyCents}, 100), 10), '0', ''), string(mod(${hourlyCents}, 100)))`;
 const monthlyText = `if(less(${monthly}, 1000), string(${monthly}), concat(string(div(${monthly}, 1000)), ',', if(less(mod(${monthly}, 1000), 10), '00', if(less(mod(${monthly}, 1000), 100), '0', '')), string(mod(${monthly}, 1000))))`;
-const costText = `[concat('Estimated cost: $', ${hourlyText}, ' an hour, about $', ${monthlyText}, ' per month (${hours} hours) while deployed. Billed every hour it runs, whether or not it gets calls. To stop billing, delete the model deployment first and then the resource group: Azure refuses to delete the group while the deployment exists. ${globalNotice} ${switchNotice} Check managed compute quota first (Global, 8 accelerators per family by default): az rest --method get --url https://management.azure.com/subscriptions/', subscription().subscriptionId, '${quotaUrlSuffix}')]`;
+const costText = `[concat('Estimated cost: $', ${hourlyText}, ' an hour for compute plus $${gatewayMonthlyUsd} per month for AI Gateway, about $', ${monthlyText}, ' per month (${hours} hours) while deployed. Billed every hour it runs, whether or not it gets calls. To stop billing, delete the model deployment first and then the resource group: Azure refuses to delete the group while the deployment exists. ${globalNotice} ${switchNotice} Check managed compute quota first (Global, 8 accelerators per family by default): az rest --method get --url https://management.azure.com/subscriptions/', subscription().subscriptionId, '${quotaUrlSuffix}')]`;
 
 const modelElements = [
   {

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { monthlyUsd } from '../scripts/cost.mjs';
+import { defaultBudgetUsd, monthlyUsd } from '../scripts/cost.mjs';
 
 const catalog = JSON.parse(readFileSync(new URL('../catalog.json', import.meta.url), 'utf8'));
 const models = Object.entries(catalog.models);
@@ -44,8 +44,18 @@ test('exactly the four approved models', () => {
   assert.deepEqual(Object.keys(catalog.models).sort(), ['gemma-4-31b', 'gpt-oss-20b', 'muse-glimmer-30b', 'nemotron-35-lightning-30b']);
 });
 
-test('monthly estimate', () => {
-  assert.equal(monthlyUsd(catalog, 'gpt-oss-20b', 'a100', 1), 2884);
-  assert.equal(monthlyUsd(catalog, 'gemma-4-31b', '2xh100', 1), 11549);
-  assert.equal(monthlyUsd(catalog, 'gpt-oss-20b', 'a100', 3), 8651);
+test('monthly estimate includes AI Gateway', () => {
+  assert.equal(catalog.gatewayMonthlyUsd, 500);
+  assert.equal(monthlyUsd(catalog, 'gpt-oss-20b', 'a100', 1), 3384);
+  assert.equal(monthlyUsd(catalog, 'gemma-4-31b', '2xh100', 1), 12049);
+  assert.equal(monthlyUsd(catalog, 'gpt-oss-20b', 'a100', 3), 9151);
+});
+
+test('default budget rounds (estimate * 1.1) up to next 100', () => {
+  assert.equal(defaultBudgetUsd(3384), 3800);
+  assert.equal(defaultBudgetUsd(6267), 6900);
+  assert.equal(defaultBudgetUsd(6275), 7000);
+  assert.equal(defaultBudgetUsd(12049), 13300);
+  assert.equal(defaultBudgetUsd(1000), 1100);
+  assert.equal(defaultBudgetUsd(1001), 1200);
 });

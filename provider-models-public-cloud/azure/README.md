@@ -85,7 +85,9 @@ Open <https://ai.gateway.azure.com/ai-gateways> to view the gateways you can acc
 
 Each model alias has a token limit: every caller may use `tokensPerCallerPerDay` tokens (prompt plus completion, default 1,000,000) per day through each alias. Callers are counted by identity. A caller over the limit gets `429` until the limit resets. Set `tokensPerCallerPerDay` to `0` to turn it off.
 
-The Cost Management budget only alerts. To stop spend, run `setCostLimitCommand`: it adds a workspace cost limit that stops new requests once a caller's estimated model spend reaches `monthlyBudget` US dollars in a month. Edit the amount in the command to change it. The command replaces any existing workspace policies.
+The Cost Management budget only alerts. By default `monthlyBudget` is `0`, which derives the alert budget from the $500/month AI Gateway plus `monthlyModelSpend` (default `$100`) plus 10%, rounded up to the next `$100` (`$700` by default). Set `monthlyBudget` to override it.
+
+To stop spend, run `setCostLimitCommand`: it adds a workspace cost limit that stops new requests once a caller's estimated model spend reaches `perCallerMonthlyCostLimit` US dollars in a month (default `$100`). Edit the amount in the command to change it. The command replaces any existing workspace policies.
 
 ## Traces and diagnostics
 
@@ -127,7 +129,7 @@ az group create -n rg-sovai-provider-cloud -l eastus2
 az deployment group create -g rg-sovai-provider-cloud -f main.bicep
 ```
 
-Optional parameters: `selectedModels` (for example, `["gpt-6.1-sol","decision-1"]`), `deploymentType` (`GlobalStandard` or `DataZoneStandard`), `capacityOverride`, `tokensPerCallerPerDay`, `principalId`, `payloadCapture`, `logRetentionDays`, `logAnalyticsWorkspaceId`, or a custom `models` list.
+Optional parameters: `selectedModels` (for example, `["gpt-6.1-sol","decision-1"]`), `deploymentType` (`GlobalStandard` or `DataZoneStandard`), `capacityOverride`, `tokensPerCallerPerDay`, `monthlyBudget`, `monthlyModelSpend`, `perCallerMonthlyCostLimit`, `principalId`, `payloadCapture`, `logRetentionDays`, `logAnalyticsWorkspaceId`, or a custom `models` list.
 
 Compile `azuredeploy.json` from `main.bicep`:
 

@@ -69,10 +69,12 @@ az account get-access-token --resource api://<client-id> --query accessToken -o 
 | Limit | Default | Policy |
 |---|---|---|
 | Tokens per subscription per month (OpenAI API) | `monthlyTokensPerSubscription` = 1,000,000 | `llm-token-limit`, keyed by subscription |
-| Tokens per month across all callers (OpenAI API) | `monthlyBudget` / `pricePerMillionTokens` (10,000,000) | `llm-token-limit`, one shared key |
+| Tokens per month across all callers (OpenAI API) | `monthlySharedTokenQuota` = 10,000,000 | `llm-token-limit`, one shared key |
 | Decision API calls per subscription per minute | `decisionCallsPerMinute` = 60 | `rate-limit-by-key` |
 
-A caller over an OpenAI token quota gets `403` until the next month. Responses carry `x-quota-remaining-tokens` and `x-budget-remaining-tokens`. Decision API calls only use the per-minute rate limit—they do not consume or stop at the shared monthly token budget. The Cost Management budget alerts on actual spend across all resources.
+A caller over an OpenAI token quota gets `403` until the next month. Responses carry `x-quota-remaining-tokens` and `x-budget-remaining-tokens`. Decision API calls only use the per-minute rate limit—they do not consume or stop at the shared monthly token quota.
+
+The Cost Management budget alerts on actual (80%) and forecast (100%) spend across all resources and is decoupled from the gateway token quota. By default `monthlyBudget` is `0`, which derives the alert budget from API Management Standard v2 (~$700/month) plus expected model spend (`monthlySharedTokenQuota` × `pricePerMillionTokensCents`, default `1000` cents = `$10.00/M`, supporting fractional dollar prices such as `20` for `$0.20/M`) plus 10%, rounded up to the next `$100` (`$900` by default). Set `monthlyBudget` to override it.
 
 ## Observability
 
