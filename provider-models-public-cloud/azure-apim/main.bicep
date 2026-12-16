@@ -74,6 +74,14 @@ param budgetAlertEmail string = ''
 @description('First day of the Cost Management budget period. Defaults to the first day of the current month.')
 param budgetStartDate string = utcNow('yyyy-MM-01')
 
+@minValue(30)
+@maxValue(730)
+@description('Days to retain logs in the Log Analytics workspace created by this template. Ignored when logAnalyticsWorkspaceId is set.')
+param logRetentionDays int = 30
+
+@description('Optional resource ID of an existing Log Analytics workspace (for example, a central workspace or SIEM destination). Leave empty to create a new workspace in this resource group.')
+param logAnalyticsWorkspaceId string = ''
+
 
 var chosenModels = empty(selectedModels) ? models : filter(models, m => contains(selectedModels, m.?deploymentName ?? m.name))
 var effectiveModels = map(chosenModels, m => capacityOverride > 0 ? union(m, { capacity: capacityOverride }) : m)
@@ -99,17 +107,21 @@ var validateEntraToken = '<validate-azure-ad-token tenant-id="${tenant().tenantI
 // ---------------------------------------------------------------------------
 // Monitoring: Log Analytics and Application Insights.
 // ---------------------------------------------------------------------------
-resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
+var useExistingLogWorkspace = !empty(logAnalyticsWorkspaceId)
+
+resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = if (!useExistingLogWorkspace) {
   name: '${apimName}-logs'
   location: location
   tags: tags
   properties: {
-    retentionInDays: 30
+    retentionInDays: logRetentionDays
     sku: {
       name: 'PerGB2018'
     }
   }
 }
+
+var effectiveLogWorkspaceId = useExistingLogWorkspace ? logAnalyticsWorkspaceId : logs.id
 
 resource insights 'Microsoft.Insights/components@2020-02-02' = {
   name: '${apimName}-insights'
@@ -119,7 +131,7 @@ resource insights 'Microsoft.Insights/components@2020-02-02' = {
   properties: {
     Application_Type: 'web'
     IngestionMode: 'LogAnalytics'
-    WorkspaceResourceId: logs.id
+    WorkspaceResourceId: effectiveLogWorkspaceId
   }
 }
 
@@ -167,6 +179,27 @@ resource deployments 'Microsoft.CognitiveServices/accounts/deployments@2026-09-0
 
 // No role for the deployer on the Foundry account: API Management is the only way in. With local
 // keys disabled, only its managed identity can call the models.
+
+// Foundry request logs, to reconcile model calls against gateway calls and detect gateway bypass.
+resource modelDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  scope: modelAccount
+  name: 'to-log-analytics'
+  properties: {
+    workspaceId: effectiveLogWorkspaceId
+    logs: [
+      {
+        categoryGroup: 'allLogs'
+        enabled: true
+      }
+    ]
+    metrics: [
+      {
+        category: 'AllMetrics'
+        enabled: true
+      }
+    ]
+  }
+}
 
 // ---------------------------------------------------------------------------
 // API Management Standard v2 with the developer portal enabled.
@@ -217,22 +250,63 @@ resource apimDiagnostics 'Microsoft.ApiManagement/service/diagnostics@2024-05-01
   properties: {
     loggerId: apimLogger.id
     alwaysLog: 'allErrors'
+    httpCorrelationProtocol: 'W3C'
     metrics: true
     verbosity: 'information'
     sampling: {
       samplingType: 'fixed'
       percentage: 100
     }
+    frontend: {
+      request: {
+        headers: [
+          'x-request-id'
+        ]
+      }
+      response: {
+        headers: [
+          'x-request-id'
+        ]
+      }
+    }
+    backend: {
+      request: {
+        headers: [
+          'x-request-id'
+        ]
+      }
+    }
   }
 }
 
-// CORS for the developer portal's test console and the gateway-hosted chat playground.
+resource apimMonitorDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  scope: apim
+  name: 'to-log-analytics'
+  properties: {
+    workspaceId: effectiveLogWorkspaceId
+    logs: [
+      {
+        categoryGroup: 'allLogs'
+        enabled: true
+      }
+    ]
+    metrics: [
+      {
+        category: 'AllMetrics'
+        enabled: true
+      }
+    ]
+  }
+}
+
+// CORS for the developer portal's test console and the gateway-hosted chat playground, plus
+// end-to-end correlation ID propagation (x-request-id / x-ms-client-request-id).
 resource globalPolicy 'Microsoft.ApiManagement/service/policies@2024-05-01' = {
   parent: apim
   name: 'policy'
   properties: {
     format: 'rawxml'
-    value: '<policies><inbound><cors allow-credentials="true" terminate-unmatched-request="false"><allowed-origins><origin>${apim.properties.developerPortalUrl}</origin><origin>${apim.properties.gatewayUrl}</origin></allowed-origins><allowed-methods preflight-result-max-age="300"><method>*</method></allowed-methods><allowed-headers><header>*</header></allowed-headers><expose-headers><header>*</header></expose-headers></cors></inbound><backend><forward-request /></backend><outbound /><on-error /></policies>'
+    value: '<policies><inbound><cors allow-credentials="true" terminate-unmatched-request="false"><allowed-origins><origin>${apim.properties.developerPortalUrl}</origin><origin>${apim.properties.gatewayUrl}</origin></allowed-origins><allowed-methods preflight-result-max-age="300"><method>*</method></allowed-methods><allowed-headers><header>*</header></allowed-headers><expose-headers><header>*</header></expose-headers></cors><set-variable name="requestId" value="@{ var id = context.Request.Headers.GetValueOrDefault(&quot;x-request-id&quot;, &quot;&quot;).Trim(); return !string.IsNullOrEmpty(id) &amp;&amp; id.Length &lt;= 128 ? id : context.RequestId.ToString(); }" /><set-header name="x-request-id" exists-action="override"><value>@((string)context.Variables["requestId"])</value></set-header><set-header name="x-ms-client-request-id" exists-action="override"><value>@((string)context.Variables["requestId"])</value></set-header></inbound><backend><forward-request /></backend><outbound><set-header name="x-request-id" exists-action="override"><value>@((string)context.Variables["requestId"])</value></set-header></outbound><on-error /></policies>'
   }
 }
 

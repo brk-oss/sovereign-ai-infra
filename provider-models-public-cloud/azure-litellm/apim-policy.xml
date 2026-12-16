@@ -126,6 +126,25 @@
     <set-header name="x-goog-api-key" exists-action="delete" />
     <set-header name="x-litellm-customer-id" exists-action="delete" />
     <set-header name="x-litellm-end-user-id" exists-action="delete" />
+    <!-- End-to-end correlation ID: preserve a valid caller x-request-id or assign APIM's RequestId.
+         Forwarded to LiteLLM (spend logs via x-litellm-call-id, traces via x-litellm-trace-id)
+         and onward to Foundry (x-request-id, x-ms-client-request-id) via forward_client_headers_to_llm_api. -->
+    <set-variable name="requestId" value="@{
+      var id = context.Request.Headers.GetValueOrDefault("x-request-id", "").Trim();
+      return !string.IsNullOrEmpty(id) && id.Length <= 128 ? id : context.RequestId.ToString();
+    }" />
+    <set-header name="x-request-id" exists-action="override">
+      <value>@((string)context.Variables["requestId"])</value>
+    </set-header>
+    <set-header name="x-ms-client-request-id" exists-action="override">
+      <value>@((string)context.Variables["requestId"])</value>
+    </set-header>
+    <set-header name="x-litellm-call-id" exists-action="override">
+      <value>@((string)context.Variables["requestId"])</value>
+    </set-header>
+    <set-header name="x-litellm-trace-id" exists-action="override">
+      <value>@((string)context.Variables["requestId"])</value>
+    </set-header>
     <!-- Remove request fields that could redirect calls or carry credentials (LiteLLM advisories GHSA-2rwg-2wh4-7c4f, GHSA-m8fp-3f3g-j5p7). -->
     <choose>
       <when condition="@(context.Request.Method == "POST" && context.Request.Headers.GetValueOrDefault("Content-Type", "").Contains("application/json"))">
@@ -188,6 +207,13 @@
   </backend>
   <outbound>
     <base />
+    <choose>
+      <when condition="@(context.Variables.ContainsKey("requestId"))">
+        <set-header name="x-request-id" exists-action="override">
+          <value>@((string)context.Variables["requestId"])</value>
+        </set-header>
+      </when>
+    </choose>
   </outbound>
   <on-error>
     <base />

@@ -10,7 +10,7 @@ Use the [Azure AI Gateway template](../azure/README.md) unless you need what onl
 |---|---|
 | API Management Standard v2 (1 unit) | OpenAI-compatible API, decision API, developer portal, product, token quotas and token metrics |
 | Azure AI Services account (Foundry) | Hosts model deployments (Global or Data Zone) with local keys disabled; only API Management can call it |
-| Application Insights and Log Analytics | Gateway requests, errors and token metrics |
+| Application Insights and Log Analytics | Gateway requests, errors, token metrics, and Foundry and API Management diagnostic logs (or an existing workspace via `logAnalyticsWorkspaceId`; retention set by `logRetentionDays`, default 30 days) |
 | Chat playground | A browser chat page served by the gateway at `/playground` |
 | Portal dashboard "Start here" | Next steps, the developer portal link and a live request chart |
 | Cost Management budget | Monthly budget with alerts at 80% actual spend and 100% forecast spend |
@@ -75,6 +75,12 @@ az account get-access-token --resource api://<client-id> --query accessToken -o 
 A caller over an OpenAI token quota gets `403` until the next month. Responses carry `x-quota-remaining-tokens` and `x-budget-remaining-tokens`. Decision API calls only use the per-minute rate limit—they do not consume or stop at the shared monthly token quota.
 
 The Cost Management budget alerts on actual (80%) and forecast (100%) spend across all resources and is decoupled from the gateway token quota. By default `monthlyBudget` is `0`, which derives the alert budget from API Management Standard v2 (~$700/month) plus expected model spend (`monthlySharedTokenQuota` × `pricePerMillionTokensCents`, default `1000` cents = `$10.00/M`, supporting fractional dollar prices such as `20` for `$0.20/M`) plus 10%, rounded up to the next `$100` (`$900` by default). Set `monthlyBudget` to override it.
+
+## Observability
+
+- **Correlation ID:** The global API Management policy preserves a caller's `x-request-id` (up to 128 characters) or assigns `context.RequestId`, forwards it as `x-request-id` and `x-ms-client-request-id` to Foundry, echoes `x-request-id` on the response, and records it in Application Insights traces with W3C correlation (`httpCorrelationProtocol: W3C`). Request and response bodies are not logged.
+- **Diagnostics and bypass reconciliation:** Diagnostic settings (`allLogs` and `AllMetrics`) are enabled on both the Foundry account and API Management so Foundry request counts can be reconciled against API Management gateway counts.
+- **Log retention and central workspace:** Set `logRetentionDays` (30–730, default 30) to control retention on the Log Analytics workspace created by this template, or pass `logAnalyticsWorkspaceId` to send Application Insights traces and resource diagnostic logs to an existing central Log Analytics workspace or SIEM destination.
 
 ## Before you deploy
 

@@ -86,6 +86,18 @@ param budgetAlertEmail string = ''
 @description('First day of the budget period. Pass the original start date when you redeploy in a later month.')
 param budgetStartDate string = utcNow('yyyy-MM-01')
 
+@minValue(30)
+@maxValue(730)
+@description('Days to retain logs in the Log Analytics workspace created by this template. Ignored when logAnalyticsWorkspaceId is set.')
+param logRetentionDays int = 30
+
+@description('Optional resource ID of an existing Log Analytics workspace (for example, a central workspace or SIEM destination). Leave empty to create a new workspace in this resource group.')
+param logAnalyticsWorkspaceId string = ''
+
+@minValue(1)
+@description('Days to retain LiteLLM spend logs in PostgreSQL. Spend logs record Entra object IDs and user names, so keep retention aligned with your privacy and audit policy.')
+param spendLogRetentionDays int = 30
+
 @secure()
 @description('Seed for every generated secret (LiteLLM master and salt keys, database password, key-derivation secret). Generated on first deployment and stored in Key Vault as secret-seed: pass the same value when you redeploy, or the LiteLLM salt key changes and stored credentials become unreadable.')
 param secretSeed string = newGuid()
@@ -270,17 +282,31 @@ resource postgresDnsLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@
 // ---------------------------------------------------------------------------
 // Monitoring: Log Analytics, Application Insights (OpenTelemetry sink).
 // ---------------------------------------------------------------------------
-resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
+var useExistingLogWorkspace = !empty(logAnalyticsWorkspaceId)
+// Always split a full 9-segment resource ID so eager ARM evaluation of [2] and [4] never throws when logAnalyticsWorkspaceId is empty.
+var existingLogWorkspaceSegments = split(useExistingLogWorkspace ? logAnalyticsWorkspaceId : '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/log', '/')
+
+resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = if (!useExistingLogWorkspace) {
   name: 'log-${base}'
   location: location
   tags: tags
   properties: {
-    retentionInDays: 30
+    retentionInDays: logRetentionDays
     sku: {
       name: 'PerGB2018'
     }
   }
 }
+
+resource existingLogs 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = if (useExistingLogWorkspace) {
+  scope: resourceGroup(
+    useExistingLogWorkspace ? existingLogWorkspaceSegments[2] : subscription().subscriptionId,
+    useExistingLogWorkspace ? existingLogWorkspaceSegments[4] : resourceGroup().name
+  )
+  name: useExistingLogWorkspace ? last(existingLogWorkspaceSegments) : 'log-${base}'
+}
+
+var effectiveLogWorkspaceId = useExistingLogWorkspace ? logAnalyticsWorkspaceId : logs.id
 
 resource insights 'Microsoft.Insights/components@2020-02-02' = {
   name: 'appi-${base}'
@@ -290,7 +316,7 @@ resource insights 'Microsoft.Insights/components@2020-02-02' = {
   properties: {
     Application_Type: 'web'
     IngestionMode: 'LogAnalytics'
-    WorkspaceResourceId: logs.id
+    WorkspaceResourceId: effectiveLogWorkspaceId
   }
 }
 
@@ -382,7 +408,7 @@ resource modelDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-prev
   scope: modelAccount
   name: 'to-log-analytics'
   properties: {
-    workspaceId: logs.id
+    workspaceId: effectiveLogWorkspaceId
     logs: [
       {
         categoryGroup: 'allLogs'
@@ -450,6 +476,26 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enableSoftDelete: true
     softDeleteRetentionInDays: 30
     enablePurgeProtection: true
+  }
+}
+
+resource vaultDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  scope: vault
+  name: 'to-log-analytics'
+  properties: {
+    workspaceId: effectiveLogWorkspaceId
+    logs: [
+      {
+        categoryGroup: 'allLogs'
+        enabled: true
+      }
+    ]
+    metrics: [
+      {
+        category: 'AllMetrics'
+        enabled: true
+      }
+    ]
   }
 }
 
@@ -639,8 +685,11 @@ resource appEnvironment 'Microsoft.App/managedEnvironments@2025-01-01' = {
     appLogsConfiguration: {
       destination: 'log-analytics'
       logAnalyticsConfiguration: {
-        customerId: logs.properties.customerId
-        sharedKey: logs.listKeys().primarySharedKey
+        // Exactly one of existingLogs / logs is deployed based on useExistingLogWorkspace.
+        #disable-next-line BCP318
+        customerId: useExistingLogWorkspace ? existingLogs.properties.customerId : logs.properties.customerId
+        #disable-next-line BCP422
+        sharedKey: useExistingLogWorkspace ? existingLogs.listKeys().primarySharedKey : logs.listKeys().primarySharedKey
       }
     }
   }
@@ -792,6 +841,12 @@ var litellmConfig = {
     database_connection_pool_limit: 10
     proxy_batch_write_at: 60
     use_spend_logs_ledger: true
+    // Forward client correlation headers (x-request-id, x-ms-client-request-id) to Foundry.
+    // Configured in YAML because the UI toggle is affected by an upstream bug.
+    forward_client_headers_to_llm_api: true
+    // Bound retention of PostgreSQL spend logs, which store Entra object IDs and user names.
+    maximum_spend_logs_retention_period: '${spendLogRetentionDays}d'
+    maximum_spend_logs_retention_interval: '1d'
   }
   guardrails: [
     {
@@ -1065,12 +1120,52 @@ resource apimDiagnostics 'Microsoft.ApiManagement/service/diagnostics@2024-05-01
   properties: {
     loggerId: apimLogger.id
     alwaysLog: 'allErrors'
+    httpCorrelationProtocol: 'W3C'
     metrics: true
     verbosity: 'information'
     sampling: {
       samplingType: 'fixed'
       percentage: 100
     }
+    frontend: {
+      request: {
+        headers: [
+          'x-request-id'
+        ]
+      }
+      response: {
+        headers: [
+          'x-request-id'
+        ]
+      }
+    }
+    backend: {
+      request: {
+        headers: [
+          'x-request-id'
+        ]
+      }
+    }
+  }
+}
+
+resource apimMonitorDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  scope: apim
+  name: 'to-log-analytics'
+  properties: {
+    workspaceId: effectiveLogWorkspaceId
+    logs: [
+      {
+        categoryGroup: 'allLogs'
+        enabled: true
+      }
+    ]
+    metrics: [
+      {
+        category: 'AllMetrics'
+        enabled: true
+      }
+    ]
   }
 }
 

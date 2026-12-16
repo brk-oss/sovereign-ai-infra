@@ -17,7 +17,7 @@ Select **Deploy to Azure** to open the Azure portal form. Choose a model and its
 | AI Gateway (Standard, preview) | The only endpoint for the model, with Entra ID access control |
 | Connector gateway with the same name | Pairs the gateway with the [AI Gateway portal](https://ai.gateway.azure.com/ai-gateways) |
 | Application Insights | Gateway traces |
-| Log Analytics workspace | Storage for the traces |
+| Log Analytics workspace | Stores gateway traces and Foundry diagnostic logs (or uses an existing workspace via `logAnalyticsWorkspaceId`; retention set by `logRetentionDays`, default 30 days) |
 | Workbook "Start here" | Landing page in the Azure portal: model, cost, calls, failures and links |
 | Cost Management budget | Monthly budget with alerts at 80% actual and 100% forecast spend |
 
@@ -69,3 +69,9 @@ compared to compute and the gateway. For one instance:
 | Gemma 4 31B | `mi300x` | 1 × AMD MI300X 192 GB, 256K context | 7.91 | 5,775 | 500 | 6,275 | 7,000 |
 
 More instances multiply the compute cost; the 500 USD/month AI Gateway is per deployment. The budget defaults to `0`, which derives the monthly Cost Management budget as the estimated monthly total (compute + gateway) plus 10%, rounded up to the next 100. Set `monthlyBudget` to override it.
+
+## Observability
+
+- **Payload capture off by default:** `payloadCapture` defaults to `false`, so prompt and completion text is not stored in Application Insights. Traces keep timing, status, and sizes, and token counts come from Foundry metrics.
+- **Foundry diagnostics:** Diagnostic settings (`allLogs` and `AllMetrics`) on the Foundry account send request logs and metrics to Log Analytics so Foundry request counts can be reconciled against AI Gateway counts to detect gateway bypass.
+- **Log retention and central workspace:** Set `logRetentionDays` (30–730, default 30) to control retention on the workspace created by this template, or pass `logAnalyticsWorkspaceId` to send Application Insights traces and Foundry diagnostics to an existing central Log Analytics workspace or SIEM destination.

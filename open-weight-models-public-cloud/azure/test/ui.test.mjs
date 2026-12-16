@@ -81,10 +81,15 @@ test('cost acknowledgement', () => {
   assert.equal(required[0].label, 'I understand this deployment is billed every hour it runs, as estimated above, and that to stop billing I delete the model deployment first and then the resource group.');
 });
 
-test('payload capture off and region fixed', () => {
-  const capture = form.steps.flatMap(s => s.elements).find(e => e.name === 'payloadCapture');
+test('payload capture off, log settings exposed, and region fixed', () => {
+  const telemetry = form.steps.find(s => s.name === 'telemetry').elements;
+  const capture = telemetry.find(e => e.name === 'payloadCapture');
   assert.equal(capture.type, 'Microsoft.Common.CheckBox');
   assert.equal(capture.defaultValue, false);
+  const retention = telemetry.find(e => e.name === 'logRetentionDays');
+  assert.equal(retention.defaultValue, '30');
+  const workspace = telemetry.find(e => e.name === 'logAnalyticsWorkspaceId');
+  assert.equal(workspace.constraints.required, false);
   const region = form.basics.find(e => e.name === 'region');
   assert.deepEqual(region.constraints.allowedValues.map(v => v.value), ['eastus2']);
 });

@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.48.1.52935",
-      "templateHash": "12809700740028706246"
+      "templateHash": "9311841262622299508"
     }
   },
   "parameters": {
@@ -180,6 +180,30 @@
         "description": "First day of the budget period. Pass the original start date when you redeploy in a later month."
       }
     },
+    "logRetentionDays": {
+      "type": "int",
+      "defaultValue": 30,
+      "minValue": 30,
+      "maxValue": 730,
+      "metadata": {
+        "description": "Days to retain logs in the Log Analytics workspace created by this template. Ignored when logAnalyticsWorkspaceId is set."
+      }
+    },
+    "logAnalyticsWorkspaceId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional resource ID of an existing Log Analytics workspace (for example, a central workspace or SIEM destination). Leave empty to create a new workspace in this resource group."
+      }
+    },
+    "spendLogRetentionDays": {
+      "type": "int",
+      "defaultValue": 30,
+      "minValue": 1,
+      "metadata": {
+        "description": "Days to retain LiteLLM spend logs in PostgreSQL. Spend logs record Entra object IDs and user names, so keep retention aligned with your privacy and audit policy."
+      }
+    },
     "secretSeed": {
       "type": "securestring",
       "defaultValue": "[newGuid()]",
@@ -227,7 +251,7 @@
       }
     ],
     "$fxv#0": "# OpenTelemetry Collector: receives LiteLLM traces over OTLP/HTTP and exports them to Application\n# Insights. Add exporters here (Langfuse, Datadog, Grafana, any OTLP endpoint) to send the same\n# traces elsewhere; keep prompts out unless policy allows (LiteLLM turns off message logging).\nreceivers:\n  otlp:\n    protocols:\n      http:\n        endpoint: 0.0.0.0:4318\nprocessors:\n  batch: {}\nexporters:\n  azuremonitor:\n    connection_string: ${env:APPLICATIONINSIGHTS_CONNECTION_STRING}\nextensions:\n  health_check:\n    endpoint: 0.0.0.0:13133\nservice:\n  extensions: [health_check]\n  pipelines:\n    traces:\n      receivers: [otlp]\n      processors: [batch]\n      exporters: [azuremonitor]\n    metrics:\n      receivers: [otlp]\n      processors: [batch]\n      exporters: [azuremonitor]\n    logs:\n      receivers: [otlp]\n      processors: [batch]\n      exporters: [azuremonitor]\n",
-    "$fxv#1": "<policies>\n  <!--\n    API Management in front of LiteLLM (open source edition).\n    1. Only model routes pass; LiteLLM's admin API and UI stay private.\n    2. Every call needs a Microsoft Entra token from this tenant (Authorization: Bearer, or x-api-key).\n    3. Each caller gets a LiteLLM virtual key derived from their Entra object ID. API Management creates it\n       on the caller's first call (user_id = object ID, in team __TEAM_ID__, with a monthly budget), so\n       LiteLLM tracks spend and enforces budgets per user and per team without its enterprise JWT auth.\n    4. Client-supplied credentials, endpoints and identity headers are removed before LiteLLM sees them.\n    5. A monthly token quota per caller backs up LiteLLM's budgets.\n    Placeholders (__NAME__) are replaced by main.bicep.\n  -->\n  <inbound>\n    <base />\n    <choose>\n      <when condition=\"@(!System.Text.RegularExpressions.Regex.IsMatch(context.Request.OriginalUrl.Path, \"^/__API_PATH__/(v1/)?(chat/completions|completions|responses|embeddings|messages|models)(/.*)?$\"))\">\n        <return-response>\n          <set-status code=\"404\" reason=\"Not Found\" />\n        </return-response>\n      </when>\n    </choose>\n    <set-variable name=\"bearer\" value=\"@{\n      var auth = context.Request.Headers.GetValueOrDefault(\"Authorization\", \"\");\n      if (auth.StartsWith(\"Bearer \", StringComparison.OrdinalIgnoreCase)) { return auth.Substring(7).Trim(); }\n      return context.Request.Headers.GetValueOrDefault(\"x-api-key\", \"\").Trim();\n    }\" />\n    <validate-azure-ad-token tenant-id=\"__TENANT_ID__\" token-value=\"@((string)context.Variables[\"bearer\"])\" failed-validation-httpcode=\"401\" failed-validation-error-message=\"Send a Microsoft Entra token for __AUDIENCE__ in the Authorization header.\" output-token-variable-name=\"jwt\">\n      <audiences>\n        <audience>__AUDIENCE__</audience>\n      </audiences>\n    </validate-azure-ad-token>\n    <set-variable name=\"oid\" value=\"@(((Jwt)context.Variables[\"jwt\"]).Claims.GetValueOrDefault(\"oid\", \"\"))\" />\n    <set-variable name=\"caller\" value=\"@{\n      var claims = ((Jwt)context.Variables[\"jwt\"]).Claims;\n      return claims.GetValueOrDefault(\"preferred_username\", claims.GetValueOrDefault(\"upn\", claims.GetValueOrDefault(\"appid\", \"\")));\n    }\" />\n    <choose>\n      <when condition=\"@(string.IsNullOrEmpty((string)context.Variables[\"oid\"]))\">\n        <return-response>\n          <set-status code=\"401\" reason=\"Unauthorized\" />\n          <set-body>The token has no object ID (oid) claim.</set-body>\n        </return-response>\n      </when>\n    </choose>\n    <set-variable name=\"userKey\" value=\"@{\n      var hmac = new System.Security.Cryptography.HMACSHA256(System.Text.Encoding.UTF8.GetBytes(\"{{litellm-user-key-secret}}\"));\n      var hash = hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes((string)context.Variables[\"oid\"]));\n      return \"sk-\" + BitConverter.ToString(hash).Replace(\"-\", \"\").ToLowerInvariant();\n    }\" />\n    <!-- Create the caller's LiteLLM key on first use; remember for an hour that it exists. -->\n    <cache-lookup-value key=\"@(\"litellm-key-\" + (string)context.Variables[\"oid\"])\" variable-name=\"keyReady\" />\n    <choose>\n      <when condition=\"@(!context.Variables.ContainsKey(\"keyReady\"))\">\n        <send-request mode=\"new\" response-variable-name=\"keyInfo\" timeout=\"20\" ignore-error=\"true\">\n          <set-url>@(\"__LITELLM_URL__/key/info?key=\" + (string)context.Variables[\"userKey\"])</set-url>\n          <set-method>GET</set-method>\n          <set-header name=\"Authorization\" exists-action=\"override\">\n            <value>Bearer {{litellm-master-key}}</value>\n          </set-header>\n        </send-request>\n        <choose>\n          <when condition=\"@(context.Variables[\"keyInfo\"] == null || ((IResponse)context.Variables[\"keyInfo\"]).StatusCode != 200)\">\n            <!-- The team may already exist; that error is expected and ignored. -->\n            <send-request mode=\"new\" response-variable-name=\"teamNew\" timeout=\"20\" ignore-error=\"true\">\n              <set-url>__LITELLM_URL__/team/new</set-url>\n              <set-method>POST</set-method>\n              <set-header name=\"Authorization\" exists-action=\"override\">\n                <value>Bearer {{litellm-master-key}}</value>\n              </set-header>\n              <set-header name=\"Content-Type\" exists-action=\"override\">\n                <value>application/json</value>\n              </set-header>\n              <set-body>@(new JObject(\n                new JProperty(\"team_id\", \"__TEAM_ID__\"),\n                new JProperty(\"team_alias\", \"__TEAM_ID__\"),\n                new JProperty(\"max_budget\", __TEAM_MAX_BUDGET__),\n                new JProperty(\"budget_duration\", \"__BUDGET_DURATION__\")).ToString())</set-body>\n            </send-request>\n            <send-request mode=\"new\" response-variable-name=\"keyNew\" timeout=\"20\" ignore-error=\"true\">\n              <set-url>__LITELLM_URL__/key/generate</set-url>\n              <set-method>POST</set-method>\n              <set-header name=\"Authorization\" exists-action=\"override\">\n                <value>Bearer {{litellm-master-key}}</value>\n              </set-header>\n              <set-header name=\"Content-Type\" exists-action=\"override\">\n                <value>application/json</value>\n              </set-header>\n              <set-body>@(new JObject(\n                new JProperty(\"key\", (string)context.Variables[\"userKey\"]),\n                new JProperty(\"user_id\", (string)context.Variables[\"oid\"]),\n                new JProperty(\"team_id\", \"__TEAM_ID__\"),\n                new JProperty(\"key_alias\", (string)context.Variables[\"caller\"]),\n                new JProperty(\"max_budget\", __USER_MAX_BUDGET__),\n                new JProperty(\"budget_duration\", \"__BUDGET_DURATION__\"),\n                new JProperty(\"allowed_routes\", new JArray(\"llm_api_routes\")),\n                new JProperty(\"metadata\", new JObject(\n                  new JProperty(\"entra_oid\", (string)context.Variables[\"oid\"]),\n                  new JProperty(\"entra_name\", (string)context.Variables[\"caller\"]),\n                  new JProperty(\"created_by\", \"api-management\")))).ToString())</set-body>\n            </send-request>\n            <choose>\n              <when condition=\"@(context.Variables[\"keyNew\"] != null && ((IResponse)context.Variables[\"keyNew\"]).StatusCode == 200)\">\n                <cache-store-value key=\"@(\"litellm-key-\" + (string)context.Variables[\"oid\"])\" value=\"ready\" duration=\"3600\" />\n              </when>\n              <otherwise>\n                <return-response>\n                  <set-status code=\"503\" reason=\"Service Unavailable\" />\n                  <set-body>Could not create your gateway key. Try again in a minute.</set-body>\n                </return-response>\n              </otherwise>\n            </choose>\n          </when>\n          <otherwise>\n            <cache-store-value key=\"@(\"litellm-key-\" + (string)context.Variables[\"oid\"])\" value=\"ready\" duration=\"3600\" />\n          </otherwise>\n        </choose>\n      </when>\n    </choose>\n    <!-- LiteLLM sees only the caller's own key; client identity and credential headers are dropped. -->\n    <set-header name=\"Authorization\" exists-action=\"override\">\n      <value>@(\"Bearer \" + (string)context.Variables[\"userKey\"])</value>\n    </set-header>\n    <set-header name=\"x-api-key\" exists-action=\"delete\" />\n    <set-header name=\"api-key\" exists-action=\"delete\" />\n    <set-header name=\"x-litellm-api-key\" exists-action=\"delete\" />\n    <set-header name=\"x-goog-api-key\" exists-action=\"delete\" />\n    <set-header name=\"x-litellm-customer-id\" exists-action=\"delete\" />\n    <set-header name=\"x-litellm-end-user-id\" exists-action=\"delete\" />\n    <!-- Remove request fields that could redirect calls or carry credentials (LiteLLM advisories GHSA-2rwg-2wh4-7c4f, GHSA-m8fp-3f3g-j5p7). -->\n    <choose>\n      <when condition=\"@(context.Request.Method == \"POST\" && context.Request.Headers.GetValueOrDefault(\"Content-Type\", \"\").Contains(\"application/json\"))\">\n        <set-body>@{\n          var raw = context.Request.Body.As<string>(preserveContent: true);\n          if (string.IsNullOrWhiteSpace(raw)) { return raw ?? \"\"; }\n          JObject body;\n          try {\n            body = JToken.Parse(raw) as JObject;\n            if (body == null) { return raw; }\n          } catch {\n            return raw;\n          }\n          var blocked = new [] { \"api_base\", \"base_url\", \"api_key\", \"api_version\", \"tenant_id\", \"client_id\", \"client_secret\", \"azure_username\", \"azure_password\", \"azure_scope\", \"azure_ad_token\", \"user_config\" };\n          var pending = new System.Collections.Generic.List<JToken> { body };\n          while (pending.Count > 0) {\n            var current = pending[pending.Count - 1];\n            pending.RemoveAt(pending.Count - 1);\n            var obj = current as JObject;\n            if (obj != null) {\n              var toRemove = new System.Collections.Generic.List<string>();\n              foreach (var prop in obj.Properties()) {\n                var isBlocked = false;\n                foreach (var name in blocked) {\n                  if (string.Equals(prop.Name, name, System.StringComparison.OrdinalIgnoreCase)) {\n                    isBlocked = true;\n                    break;\n                  }\n                }\n                if (isBlocked) {\n                  toRemove.Add(prop.Name);\n                } else if (prop.Value != null) {\n                  pending.Add(prop.Value);\n                }\n              }\n              foreach (var name in toRemove) {\n                obj.Remove(name);\n              }\n            } else {\n              var arr = current as JArray;\n              if (arr != null) {\n                foreach (var item in arr) {\n                  if (item != null) { pending.Add(item); }\n                }\n              }\n            }\n          }\n          return body.ToString(Newtonsoft.Json.Formatting.None);\n        }</set-body>\n      </when>\n    </choose>\n    <llm-token-limit counter-key=\"@((string)context.Variables[\"oid\"])\" token-quota=\"__USER_TOKEN_QUOTA__\" token-quota-period=\"Monthly\" estimate-prompt-tokens=\"false\" remaining-quota-tokens-header-name=\"x-quota-remaining-tokens\" />\n    <llm-emit-token-metric namespace=\"litellm-gateway\">\n      <dimension name=\"User\" value=\"@((string)context.Variables[\"oid\"])\" />\n      <dimension name=\"API ID\" />\n    </llm-emit-token-metric>\n  </inbound>\n  <backend>\n    <forward-request timeout=\"600\" buffer-response=\"false\" />\n  </backend>\n  <outbound>\n    <base />\n  </outbound>\n  <on-error>\n    <base />\n  </on-error>\n</policies>\n",
+    "$fxv#1": "<policies>\n  <!--\n    API Management in front of LiteLLM (open source edition).\n    1. Only model routes pass; LiteLLM's admin API and UI stay private.\n    2. Every call needs a Microsoft Entra token from this tenant (Authorization: Bearer, or x-api-key).\n    3. Each caller gets a LiteLLM virtual key derived from their Entra object ID. API Management creates it\n       on the caller's first call (user_id = object ID, in team __TEAM_ID__, with a monthly budget), so\n       LiteLLM tracks spend and enforces budgets per user and per team without its enterprise JWT auth.\n    4. Client-supplied credentials, endpoints and identity headers are removed before LiteLLM sees them.\n    5. A monthly token quota per caller backs up LiteLLM's budgets.\n    Placeholders (__NAME__) are replaced by main.bicep.\n  -->\n  <inbound>\n    <base />\n    <choose>\n      <when condition=\"@(!System.Text.RegularExpressions.Regex.IsMatch(context.Request.OriginalUrl.Path, \"^/__API_PATH__/(v1/)?(chat/completions|completions|responses|embeddings|messages|models)(/.*)?$\"))\">\n        <return-response>\n          <set-status code=\"404\" reason=\"Not Found\" />\n        </return-response>\n      </when>\n    </choose>\n    <set-variable name=\"bearer\" value=\"@{\n      var auth = context.Request.Headers.GetValueOrDefault(\"Authorization\", \"\");\n      if (auth.StartsWith(\"Bearer \", StringComparison.OrdinalIgnoreCase)) { return auth.Substring(7).Trim(); }\n      return context.Request.Headers.GetValueOrDefault(\"x-api-key\", \"\").Trim();\n    }\" />\n    <validate-azure-ad-token tenant-id=\"__TENANT_ID__\" token-value=\"@((string)context.Variables[\"bearer\"])\" failed-validation-httpcode=\"401\" failed-validation-error-message=\"Send a Microsoft Entra token for __AUDIENCE__ in the Authorization header.\" output-token-variable-name=\"jwt\">\n      <audiences>\n        <audience>__AUDIENCE__</audience>\n      </audiences>\n    </validate-azure-ad-token>\n    <set-variable name=\"oid\" value=\"@(((Jwt)context.Variables[\"jwt\"]).Claims.GetValueOrDefault(\"oid\", \"\"))\" />\n    <set-variable name=\"caller\" value=\"@{\n      var claims = ((Jwt)context.Variables[\"jwt\"]).Claims;\n      return claims.GetValueOrDefault(\"preferred_username\", claims.GetValueOrDefault(\"upn\", claims.GetValueOrDefault(\"appid\", \"\")));\n    }\" />\n    <choose>\n      <when condition=\"@(string.IsNullOrEmpty((string)context.Variables[\"oid\"]))\">\n        <return-response>\n          <set-status code=\"401\" reason=\"Unauthorized\" />\n          <set-body>The token has no object ID (oid) claim.</set-body>\n        </return-response>\n      </when>\n    </choose>\n    <set-variable name=\"userKey\" value=\"@{\n      var hmac = new System.Security.Cryptography.HMACSHA256(System.Text.Encoding.UTF8.GetBytes(\"{{litellm-user-key-secret}}\"));\n      var hash = hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes((string)context.Variables[\"oid\"]));\n      return \"sk-\" + BitConverter.ToString(hash).Replace(\"-\", \"\").ToLowerInvariant();\n    }\" />\n    <!-- Create the caller's LiteLLM key on first use; remember for an hour that it exists. -->\n    <cache-lookup-value key=\"@(\"litellm-key-\" + (string)context.Variables[\"oid\"])\" variable-name=\"keyReady\" />\n    <choose>\n      <when condition=\"@(!context.Variables.ContainsKey(\"keyReady\"))\">\n        <send-request mode=\"new\" response-variable-name=\"keyInfo\" timeout=\"20\" ignore-error=\"true\">\n          <set-url>@(\"__LITELLM_URL__/key/info?key=\" + (string)context.Variables[\"userKey\"])</set-url>\n          <set-method>GET</set-method>\n          <set-header name=\"Authorization\" exists-action=\"override\">\n            <value>Bearer {{litellm-master-key}}</value>\n          </set-header>\n        </send-request>\n        <choose>\n          <when condition=\"@(context.Variables[\"keyInfo\"] == null || ((IResponse)context.Variables[\"keyInfo\"]).StatusCode != 200)\">\n            <!-- The team may already exist; that error is expected and ignored. -->\n            <send-request mode=\"new\" response-variable-name=\"teamNew\" timeout=\"20\" ignore-error=\"true\">\n              <set-url>__LITELLM_URL__/team/new</set-url>\n              <set-method>POST</set-method>\n              <set-header name=\"Authorization\" exists-action=\"override\">\n                <value>Bearer {{litellm-master-key}}</value>\n              </set-header>\n              <set-header name=\"Content-Type\" exists-action=\"override\">\n                <value>application/json</value>\n              </set-header>\n              <set-body>@(new JObject(\n                new JProperty(\"team_id\", \"__TEAM_ID__\"),\n                new JProperty(\"team_alias\", \"__TEAM_ID__\"),\n                new JProperty(\"max_budget\", __TEAM_MAX_BUDGET__),\n                new JProperty(\"budget_duration\", \"__BUDGET_DURATION__\")).ToString())</set-body>\n            </send-request>\n            <send-request mode=\"new\" response-variable-name=\"keyNew\" timeout=\"20\" ignore-error=\"true\">\n              <set-url>__LITELLM_URL__/key/generate</set-url>\n              <set-method>POST</set-method>\n              <set-header name=\"Authorization\" exists-action=\"override\">\n                <value>Bearer {{litellm-master-key}}</value>\n              </set-header>\n              <set-header name=\"Content-Type\" exists-action=\"override\">\n                <value>application/json</value>\n              </set-header>\n              <set-body>@(new JObject(\n                new JProperty(\"key\", (string)context.Variables[\"userKey\"]),\n                new JProperty(\"user_id\", (string)context.Variables[\"oid\"]),\n                new JProperty(\"team_id\", \"__TEAM_ID__\"),\n                new JProperty(\"key_alias\", (string)context.Variables[\"caller\"]),\n                new JProperty(\"max_budget\", __USER_MAX_BUDGET__),\n                new JProperty(\"budget_duration\", \"__BUDGET_DURATION__\"),\n                new JProperty(\"allowed_routes\", new JArray(\"llm_api_routes\")),\n                new JProperty(\"metadata\", new JObject(\n                  new JProperty(\"entra_oid\", (string)context.Variables[\"oid\"]),\n                  new JProperty(\"entra_name\", (string)context.Variables[\"caller\"]),\n                  new JProperty(\"created_by\", \"api-management\")))).ToString())</set-body>\n            </send-request>\n            <choose>\n              <when condition=\"@(context.Variables[\"keyNew\"] != null && ((IResponse)context.Variables[\"keyNew\"]).StatusCode == 200)\">\n                <cache-store-value key=\"@(\"litellm-key-\" + (string)context.Variables[\"oid\"])\" value=\"ready\" duration=\"3600\" />\n              </when>\n              <otherwise>\n                <return-response>\n                  <set-status code=\"503\" reason=\"Service Unavailable\" />\n                  <set-body>Could not create your gateway key. Try again in a minute.</set-body>\n                </return-response>\n              </otherwise>\n            </choose>\n          </when>\n          <otherwise>\n            <cache-store-value key=\"@(\"litellm-key-\" + (string)context.Variables[\"oid\"])\" value=\"ready\" duration=\"3600\" />\n          </otherwise>\n        </choose>\n      </when>\n    </choose>\n    <!-- LiteLLM sees only the caller's own key; client identity and credential headers are dropped. -->\n    <set-header name=\"Authorization\" exists-action=\"override\">\n      <value>@(\"Bearer \" + (string)context.Variables[\"userKey\"])</value>\n    </set-header>\n    <set-header name=\"x-api-key\" exists-action=\"delete\" />\n    <set-header name=\"api-key\" exists-action=\"delete\" />\n    <set-header name=\"x-litellm-api-key\" exists-action=\"delete\" />\n    <set-header name=\"x-goog-api-key\" exists-action=\"delete\" />\n    <set-header name=\"x-litellm-customer-id\" exists-action=\"delete\" />\n    <set-header name=\"x-litellm-end-user-id\" exists-action=\"delete\" />\n    <!-- End-to-end correlation ID: preserve a valid caller x-request-id or assign APIM's RequestId.\n         Forwarded to LiteLLM (spend logs via x-litellm-call-id, traces via x-litellm-trace-id)\n         and onward to Foundry (x-request-id, x-ms-client-request-id) via forward_client_headers_to_llm_api. -->\n    <set-variable name=\"requestId\" value=\"@{\n      var id = context.Request.Headers.GetValueOrDefault(\"x-request-id\", \"\").Trim();\n      return !string.IsNullOrEmpty(id) && id.Length <= 128 ? id : context.RequestId.ToString();\n    }\" />\n    <set-header name=\"x-request-id\" exists-action=\"override\">\n      <value>@((string)context.Variables[\"requestId\"])</value>\n    </set-header>\n    <set-header name=\"x-ms-client-request-id\" exists-action=\"override\">\n      <value>@((string)context.Variables[\"requestId\"])</value>\n    </set-header>\n    <set-header name=\"x-litellm-call-id\" exists-action=\"override\">\n      <value>@((string)context.Variables[\"requestId\"])</value>\n    </set-header>\n    <set-header name=\"x-litellm-trace-id\" exists-action=\"override\">\n      <value>@((string)context.Variables[\"requestId\"])</value>\n    </set-header>\n    <!-- Remove request fields that could redirect calls or carry credentials (LiteLLM advisories GHSA-2rwg-2wh4-7c4f, GHSA-m8fp-3f3g-j5p7). -->\n    <choose>\n      <when condition=\"@(context.Request.Method == \"POST\" && context.Request.Headers.GetValueOrDefault(\"Content-Type\", \"\").Contains(\"application/json\"))\">\n        <set-body>@{\n          var raw = context.Request.Body.As<string>(preserveContent: true);\n          if (string.IsNullOrWhiteSpace(raw)) { return raw ?? \"\"; }\n          JObject body;\n          try {\n            body = JToken.Parse(raw) as JObject;\n            if (body == null) { return raw; }\n          } catch {\n            return raw;\n          }\n          var blocked = new [] { \"api_base\", \"base_url\", \"api_key\", \"api_version\", \"tenant_id\", \"client_id\", \"client_secret\", \"azure_username\", \"azure_password\", \"azure_scope\", \"azure_ad_token\", \"user_config\" };\n          var pending = new System.Collections.Generic.List<JToken> { body };\n          while (pending.Count > 0) {\n            var current = pending[pending.Count - 1];\n            pending.RemoveAt(pending.Count - 1);\n            var obj = current as JObject;\n            if (obj != null) {\n              var toRemove = new System.Collections.Generic.List<string>();\n              foreach (var prop in obj.Properties()) {\n                var isBlocked = false;\n                foreach (var name in blocked) {\n                  if (string.Equals(prop.Name, name, System.StringComparison.OrdinalIgnoreCase)) {\n                    isBlocked = true;\n                    break;\n                  }\n                }\n                if (isBlocked) {\n                  toRemove.Add(prop.Name);\n                } else if (prop.Value != null) {\n                  pending.Add(prop.Value);\n                }\n              }\n              foreach (var name in toRemove) {\n                obj.Remove(name);\n              }\n            } else {\n              var arr = current as JArray;\n              if (arr != null) {\n                foreach (var item in arr) {\n                  if (item != null) { pending.Add(item); }\n                }\n              }\n            }\n          }\n          return body.ToString(Newtonsoft.Json.Formatting.None);\n        }</set-body>\n      </when>\n    </choose>\n    <llm-token-limit counter-key=\"@((string)context.Variables[\"oid\"])\" token-quota=\"__USER_TOKEN_QUOTA__\" token-quota-period=\"Monthly\" estimate-prompt-tokens=\"false\" remaining-quota-tokens-header-name=\"x-quota-remaining-tokens\" />\n    <llm-emit-token-metric namespace=\"litellm-gateway\">\n      <dimension name=\"User\" value=\"@((string)context.Variables[\"oid\"])\" />\n      <dimension name=\"API ID\" />\n    </llm-emit-token-metric>\n  </inbound>\n  <backend>\n    <forward-request timeout=\"600\" buffer-response=\"false\" />\n  </backend>\n  <outbound>\n    <base />\n    <choose>\n      <when condition=\"@(context.Variables.ContainsKey(\"requestId\"))\">\n        <set-header name=\"x-request-id\" exists-action=\"override\">\n          <value>@((string)context.Variables[\"requestId\"])</value>\n        </set-header>\n      </when>\n    </choose>\n  </outbound>\n  <on-error>\n    <base />\n  </on-error>\n</policies>\n",
     "token": "[take(toLower(uniqueString(resourceGroup().id, parameters('namePrefix'))), 6)]",
     "base": "[format('{0}-{1}', toLower(parameters('namePrefix')), variables('token'))]",
     "tags": {
@@ -253,6 +277,9 @@
       "privatelink.openai.azure.com",
       "privatelink.services.ai.azure.com"
     ],
+    "useExistingLogWorkspace": "[not(empty(parameters('logAnalyticsWorkspaceId')))]",
+    "existingLogWorkspaceSegments": "[split(if(variables('useExistingLogWorkspace'), parameters('logAnalyticsWorkspaceId'), '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/log'), '/')]",
+    "effectiveLogWorkspaceId": "[if(variables('useExistingLogWorkspace'), parameters('logAnalyticsWorkspaceId'), resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base'))))]",
     "secretValues": {
       "secret-seed": "[parameters('secretSeed')]",
       "litellm-master-key": "[variables('masterKey')]",
@@ -286,7 +313,10 @@
         "database_url": "os.environ/DATABASE_URL",
         "database_connection_pool_limit": 10,
         "proxy_batch_write_at": 60,
-        "use_spend_logs_ledger": true
+        "use_spend_logs_ledger": true,
+        "forward_client_headers_to_llm_api": true,
+        "maximum_spend_logs_retention_period": "[format('{0}d', parameters('spendLogRetentionDays'))]",
+        "maximum_spend_logs_retention_interval": "1d"
       },
       "guardrails": [
         {
@@ -488,13 +518,14 @@
       ]
     },
     {
+      "condition": "[not(variables('useExistingLogWorkspace'))]",
       "type": "Microsoft.OperationalInsights/workspaces",
       "apiVersion": "2023-09-01",
       "name": "[format('log-{0}', variables('base'))]",
       "location": "[parameters('location')]",
       "tags": "[variables('tags')]",
       "properties": {
-        "retentionInDays": 30,
+        "retentionInDays": "[parameters('logRetentionDays')]",
         "sku": {
           "name": "PerGB2018"
         }
@@ -510,7 +541,7 @@
       "properties": {
         "Application_Type": "web",
         "IngestionMode": "LogAnalytics",
-        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
+        "WorkspaceResourceId": "[variables('effectiveLogWorkspaceId')]"
       },
       "dependsOn": [
         "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
@@ -614,7 +645,7 @@
       "scope": "[resourceId('Microsoft.CognitiveServices/accounts', variables('modelAccountName'))]",
       "name": "to-log-analytics",
       "properties": {
-        "workspaceId": "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]",
+        "workspaceId": "[variables('effectiveLogWorkspaceId')]",
         "logs": [
           {
             "categoryGroup": "allLogs",
@@ -694,6 +725,31 @@
         "softDeleteRetentionInDays": 30,
         "enablePurgeProtection": true
       }
+    },
+    {
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]",
+      "name": "to-log-analytics",
+      "properties": {
+        "workspaceId": "[variables('effectiveLogWorkspaceId')]",
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "enabled": true
+          }
+        ],
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]",
+        "[resourceId('Microsoft.KeyVault/vaults', variables('keyVaultName'))]"
+      ]
     },
     {
       "copy": {
@@ -900,8 +956,8 @@
         "appLogsConfiguration": {
           "destination": "log-analytics",
           "logAnalyticsConfiguration": {
-            "customerId": "[reference(resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base'))), '2023-09-01').customerId]",
-            "sharedKey": "[listKeys(resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base'))), '2023-09-01').primarySharedKey]"
+            "customerId": "[if(variables('useExistingLogWorkspace'), reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', if(variables('useExistingLogWorkspace'), variables('existingLogWorkspaceSegments')[2], subscription().subscriptionId), if(variables('useExistingLogWorkspace'), variables('existingLogWorkspaceSegments')[4], resourceGroup().name)), 'Microsoft.OperationalInsights/workspaces', if(variables('useExistingLogWorkspace'), last(variables('existingLogWorkspaceSegments')), format('log-{0}', variables('base')))), '2023-09-01').customerId, reference(resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base'))), '2023-09-01').customerId)]",
+            "sharedKey": "[if(variables('useExistingLogWorkspace'), listKeys(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', if(variables('useExistingLogWorkspace'), variables('existingLogWorkspaceSegments')[2], subscription().subscriptionId), if(variables('useExistingLogWorkspace'), variables('existingLogWorkspaceSegments')[4], resourceGroup().name)), 'Microsoft.OperationalInsights/workspaces', if(variables('useExistingLogWorkspace'), last(variables('existingLogWorkspaceSegments')), format('log-{0}', variables('base')))), '2023-09-01').primarySharedKey, listKeys(resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base'))), '2023-09-01').primarySharedKey)]"
           }
         }
       },
@@ -1282,16 +1338,61 @@
       "properties": {
         "loggerId": "[resourceId('Microsoft.ApiManagement/service/loggers', variables('apimName'), 'appinsights')]",
         "alwaysLog": "allErrors",
+        "httpCorrelationProtocol": "W3C",
         "metrics": true,
         "verbosity": "information",
         "sampling": {
           "samplingType": "fixed",
           "percentage": 100
+        },
+        "frontend": {
+          "request": {
+            "headers": [
+              "x-request-id"
+            ]
+          },
+          "response": {
+            "headers": [
+              "x-request-id"
+            ]
+          }
+        },
+        "backend": {
+          "request": {
+            "headers": [
+              "x-request-id"
+            ]
+          }
         }
       },
       "dependsOn": [
         "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
         "[resourceId('Microsoft.ApiManagement/service/loggers', variables('apimName'), 'appinsights')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "scope": "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+      "name": "to-log-analytics",
+      "properties": {
+        "workspaceId": "[variables('effectiveLogWorkspaceId')]",
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "enabled": true
+          }
+        ],
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ApiManagement/service', variables('apimName'))]",
+        "[resourceId('Microsoft.OperationalInsights/workspaces', format('log-{0}', variables('base')))]"
       ]
     },
     {
